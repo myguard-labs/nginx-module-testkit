@@ -1,88 +1,50 @@
-name: codeql
+name: CodeQL
 
-# Scheduled rather than per-PR, unlike every job in ci.yml.
-#
-# CodeQL builds the C sources and then runs a large query suite over the
-# database it extracts. That is minutes, not the seconds the blocking gates
-# cost, and its findings are almost never introduced-and-fixed inside a single
-# PR the way a compile error or a mutation gap is. Paying that cost on every
-# push to every branch would slow the gate that developers actually wait on
-# without catching anything sooner in practice.
-#
-# The tradeoff is that a finding lands after merge. That is acceptable here
-# because the analyzers job in ci.yml (gcc -fanalyzer, cppcheck, clang-tidy)
-# already blocks per-PR on the defect classes that are cheap to detect --
-# CodeQL's value is the interprocedural taint reasoning those three do not do,
-# which is exactly the kind of finding that takes a full database to see.
-#
-# workflow_dispatch is kept so a run can be forced against a branch before
-# merging something that warrants it, rather than waiting for the schedule.
+# The prober, as ci/prober/build.sh compiles it. Not src/: that needs the headers of a
+# real server, and CodeQL would report on those too. Only in CI Deep, on a hosted runner.
+
 on:
-  schedule:
-    # 04:17 Monday UTC. Off the hour deliberately: GitHub queues scheduled
-    # workflows across all of github.com at once, and runs on the hour wait
-    # longest in that queue.
-    - cron: '17 4 * * 1'
-  workflow_dispatch:
+  workflow_call: {}
+
+concurrency:
+  group: codeql-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
-concurrency:
-  group: codeql-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   analyze:
+    name: Analyze C
     runs-on: ubuntu-latest
-
-    # Scoped to this job rather than the file: uploading a SARIF result is the
-    # only reason any of this needs write anywhere, and ci.yml's top-level
-    # `contents: read` is the pattern this repo already follows.
+    timeout-minutes: 30
     permissions:
       contents: read
-      security-events: write
-
+      security-events: write # uploads its SARIF to code scanning
+      actions: read # reads run metadata to attribute the results
     steps:
-      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd  # v5.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: initialize codeql
-        uses: github/codeql-action/init@7188fc363630916deb702c7fdcf4e481b751f97a  # v4.37.1
+      - name: Install dependencies
+        run: |
+          sudo apt-get -o DPkg::Lock::Timeout=120 update
+          sudo apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends \
+            build-essential libssl-dev zlib1g-dev libnghttp2-dev
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@ff2f1c621b7f889edc0d3c761ac2e6a3f8cdb0dd # v4.37.7
         with:
           languages: c-cpp
-          # manual, so the build step below IS the analysis build. Without this
-          # the c-cpp default is autobuild, which would run its own build in
-          # addition to that step -- and the database would then be extracted
-          # from whatever autobuild guessed rather than from build.sh.
-          build-mode: manual
-          # security-extended over the default suite. The default is tuned to
-          # keep noise low on a large codebase; this one is six C files, so the
-          # extra precision-medium queries are affordable and the memory-safety
-          # ones among them are the point of running CodeQL on a C parser at
-          # all.
           queries: security-extended
+          # Not autobuild: there is no configure or make here for it to find.
+          build-mode: manual
 
-      # build.sh links the h2 arm (H2-2) via libnghttp2, which ubuntu-latest
-      # does not ship in the default image. Installed explicitly so a missing
-      # package fails with a clear apt error rather than a mystery link failure
-      # against undefined nghttp2_* symbols (SUPERVISOR D2). libssl-dev and
-      # zlib1g-dev are the two other explicit link deps; the same discipline
-      # already applied in fuzz-replay and cachegrind.
-      - name: install link deps
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libssl-dev zlib1g-dev libnghttp2-dev
-
-      # The manual build declared above. autobuild guesses at a build system and
-      # this tree has no configure/make for it to find -- ci/prober/build.sh is the
-      # entry point test.sh itself calls, so naming it directly is both what CI
-      # already exercises and immune to a future autobuild heuristic change.
-      - name: build
+      - name: Build
         run: ci/prober/build.sh
 
-      - name: analyze
-        uses: github/codeql-action/analyze@7188fc363630916deb702c7fdcf4e481b751f97a  # v4.37.1
+      - name: Analyze
+        uses: github/codeql-action/analyze@ff2f1c621b7f889edc0d3c761ac2e6a3f8cdb0dd # v4.37.7
         with:
           category: /language:c-cpp

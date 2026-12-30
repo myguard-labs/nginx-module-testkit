@@ -1,0 +1,191 @@
+name: CI Deep
+
+# Everything that is too slow for a pull request: nginx stable and Angie, the mutation
+# sweeps, more compilers and locales, 32-bit, s390x, CodeQL, fuzzing. Monthly, and by
+# hand on a branch before a release or a risky merge:
+#
+#   gh workflow run ci-deep.yml --ref BRANCH -f part=fuzz -f fuzz_seconds=600
+#
+# The jobs call the same files as CI, with larger settings. `needs` keeps about four
+# self-hosted runners busy, because other repositories share them. A run of every part
+# ends with a green "Complete run".
+
+run-name: "CI Deep (${{ inputs.part || 'all' }})"
+
+on:
+  schedule:
+    - cron: "30 3 8 * *"
+  workflow_dispatch:
+    inputs:
+      part:
+        description: Run only one part; such a run is not a complete one
+        type: choice
+        default: all
+        options:
+          - all
+          - build-test
+          - selftest
+          - analyzers
+          - mutation
+          - fuzz
+          - codeql
+          - 32-bit
+          - s390x
+      fuzz_seconds:
+        description: How long to fuzz each of the targets, one after the other
+        type: number
+        default: 1800
+
+concurrency:
+  # A newer run must not cancel hours of fuzzing.
+  group: ci-deep-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  # The mutations test the scenarios and not the server, so one server is enough.
+  # Its version has a fixed key here, so a bump cannot move them to another server.
+  mainline:
+    name: Build&Test, mutations
+    if: ${{ !inputs.part || inputs.part == 'all' || inputs.part == 'build-test' }}
+    uses: ./.github/workflows/build-test.yml # zizmor: ignore[self-repository] -- actionlint rejects $/
+    with:
+      server: NGINX
+      mutation: true
+
+  build-test:
+    name: Build&Test
+    if: ${{ !inputs.part || inputs.part == 'all' || inputs.part == 'build-test' }}
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        server: [NGINX_STABLE, ANGIE]
+    uses: ./.github/workflows/build-test.yml # zizmor: ignore[self-repository] -- actionlint rejects $/
+    with:
+      server: ${{ matrix.server }}
+
+  # Also on pull requests, with two of the variants.
+  selftest:
+    name: Self-tests
+    needs: build-test
+    if: ${{ !cancelled() && (!inputs.part || inputs.part == 'all' || inputs.part == 'selftest') }}
+    uses: ./.github/workflows/selftest.yml # zizmor: ignore[self-repository] -- actionlint rejects $/
+    with:
+      variants: gcc clang san tr_TR de_DE
+
+  analyzers:
+    name: Analyzers
+    needs: selftest
+    if: ${{ !cancelled() && (!inputs.part || inputs.part == 'all' || inputs.part == 'analyzers') }}
+    uses: ./.github/workflows/analyzers.yml # zizmor: ignore[self-repository] -- actionlint rejects $/
+
+  fuzz:
+    name: Fuzzing
+    if: ${{ !inputs.part || inputs.part == 'all' || inputs.part == 'fuzz' }}
+    uses: ./.github/workflows/fuzzing.yml # zizmor: ignore[self-repository] -- actionlint rejects $/
+    with:
+      # A schedule has no inputs, and a manual run passes a number as text.
+      fuzz_seconds: ${{ fromJSON(github.event_name == 'schedule' && '1800' || inputs.fuzz_seconds) }}
+
+  codeql:
+    name: CodeQL
+    if: ${{ !inputs.part || inputs.part == 'all' || inputs.part == 'codeql' }}
+    permissions:
+      contents: read
+      security-events: write # uploads its SARIF to code scanning
+      actions: read # reads run metadata to attribute the results
+    uses: ./.github/workflows/codeql.yml # zizmor: ignore[self-repository] -- actionlint rejects $/
+
+  # Breaks the C sources in a few hundred ways, one at a time: a unit test has to fail
+  # for each. The rows that need a server are in `mainline`.
+  mutation:
+    name: Mutations of the C code
+    if: ${{ !inputs.part || inputs.part == 'all' || inputs.part == 'mutation' }}
+    runs-on: ${{ fromJSON(!github.event.pull_request.head.repo.fork && vars.POOL || '["ubuntu-latest"]') }}
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get -o DPkg::Lock::Timeout=120 update
+          sudo apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends \
+            build-essential libssl-dev zlib1g-dev libnghttp2-dev
+
+      - name: Every mutation is caught
+        env:
+          MUT_KIND: c
+        run: ci/prober/mutate.sh
+
+  # size_t, long and time_t have 4 bytes there: a value that is cut off compiles, so the
+  # tests have to run too.
+  m32:
+    name: 32-bit
+    needs: analyzers
+    if: ${{ !cancelled() && (!inputs.part || inputs.part == 'all' || inputs.part == '32-bit') }}
+    runs-on: ${{ fromJSON(!github.event.pull_request.head.repo.fork && vars.POOL || '["ubuntu-latest"]') }}
+    timeout-minutes: 30
+    env:
+      CC: gcc -m32
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install dependencies
+        run: |
+          sudo dpkg --add-architecture i386
+          # The native libraries too: some suites build a target for Valgrind with plain gcc.
+          sudo apt-get -o DPkg::Lock::Timeout=120 update
+          sudo apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends \
+            build-essential gcc-multilib libc6-dev-i386 \
+            libssl-dev zlib1g-dev libnghttp2-dev openssl \
+            libssl-dev:i386 zlib1g-dev:i386 libnghttp2-dev:i386
+
+      - name: Build
+        run: |
+          ci/prober/build.sh
+          # A flag that is ignored would test 64 bits twice.
+          file ci/prober/prober | grep 'ELF 32-bit'
+
+      - name: Self-tests
+        run: ci/prober/test.sh
+
+  s390x:
+    name: s390x
+    if: ${{ !inputs.part || inputs.part == 'all' || inputs.part == 's390x' }}
+    # Hosted: it registers an emulator with the kernel, which our runners share.
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Register the emulator
+        uses: docker/setup-qemu-action@29109295f81e9208d7d86ff1c6c12d2833863392 # v3.6.0
+        with:
+          platforms: s390x
+
+      - name: Self-tests, and a planted bug
+        run: ci/tools/s390x.sh
+
+  complete:
+    name: Complete run
+    needs: [mainline, build-test, selftest, analyzers, fuzz, codeql, mutation, m32, s390x]
+    if: ${{ !cancelled() && (!inputs.part || inputs.part == 'all') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Every part ran and passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: printf '%s' "$NEEDS" | ci/tools/ci-gate.py

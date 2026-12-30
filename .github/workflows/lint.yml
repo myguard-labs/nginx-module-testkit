@@ -1,0 +1,50 @@
+name: Lint
+
+# The checks that need no build (ci/tools/lint.sh, which also runs locally), and the
+# tests of the CI scripts. Runs on every pull request, also for documentation.
+
+on:
+  workflow_call: {}
+
+concurrency:
+  group: lint-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Linters
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2 # the merge commit and its base
+
+      - name: No conflict markers or whitespace errors
+        if: github.event_name == 'pull_request'
+        run: git diff --check HEAD^1 HEAD -- . ':!ci/prober/fuzz/corpus' ':!*.patch'
+
+      - name: Install linters
+        env:
+          ACTIONLINT: https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          sudo apt-get -o DPkg::Lock::Timeout=120 update
+          sudo apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends \
+            shellcheck python3-yaml
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/actionlint.tar.gz" "$ACTIONLINT"
+          echo "$SHA256  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c -
+          sudo tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C /usr/local/bin actionlint
+          pipx install zizmor==1.26.1
+
+      - name: Lint
+        env:
+          LINT_WORKFLOWS: 1
+        run: ci/tools/lint.sh
+
+      - name: Test the CI scripts
+        run: ci/tests/tools/run.sh

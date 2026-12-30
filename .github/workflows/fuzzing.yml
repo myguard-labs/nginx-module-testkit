@@ -1,0 +1,58 @@
+name: Fuzzing
+
+# CI calls this when a parser can have changed: replay the corpus under ASan and UBSan.
+# CI Deep also looks for new inputs, `fuzz_seconds` for each target.
+
+on:
+  workflow_call:
+    inputs:
+      fuzz_seconds:
+        description: 0 only replays; at most 3000 fits in the time limit
+        type: number
+        default: 0
+
+concurrency:
+  group: fuzzing-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    name: ${{ inputs.fuzz_seconds > 0 && 'Fuzz' || 'Replay' }}
+    runs-on: ${{ fromJSON(!github.event.pull_request.head.repo.fork && vars.POOL || '["ubuntu-latest"]') }}
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get -o DPkg::Lock::Timeout=120 update
+          sudo apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends \
+            build-essential clang libssl-dev zlib1g-dev libnghttp2-dev
+
+      - name: Replay the corpus
+        timeout-minutes: 10
+        run: ci/prober/fuzz/fuzz.sh replay
+
+      - name: Fuzz
+        if: ${{ inputs.fuzz_seconds > 0 }}
+        env:
+          FUZZ_SECONDS: ${{ inputs.fuzz_seconds }}
+        run: |
+          # The targets run one after the other: more does not fit in the time limit.
+          [ "$FUZZ_SECONDS" -le 3000 ]
+          ci/prober/fuzz/fuzz.sh fuzz "$FUZZ_SECONDS"
+
+      # The input that crashed is the only way to reproduce it.
+      - name: Upload crashes
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: fuzz-crashes
+          path: ci/prober/fuzz/crashes/
+          if-no-files-found: ignore
+          retention-days: 30

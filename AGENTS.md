@@ -26,8 +26,9 @@ what our CI proves about our own code. We develop a probe TOOL for nginx, not an
 nginx MODULE. The thing
 under test is our own code: the prober binary, its rule parser, the probe's JSON
 emitter, the shell plumbing. nginx is the fixture, never the subject. So: the
-parser runs under ASan/UBSan deterministically on every PR (`fuzz-replay` job);
-nginx and the main prober binary do not (decided 2026-07-28, implemented 2026-07-30).
+parsers run under ASan/UBSan deterministically on every PR that can change them
+(the `Fuzz replay` job); nginx and the scenarios do not. What runs when:
+[.github/CI.md](.github/CI.md).
 `SAN=1 ci/prober/test.sh` remains available for one-off local runs when a parser bug
 is suspected. No valgrind on nginx, no whole-server fuzzing, no nginx benchmarking.
 Fuzzing our OWN parser stays in scope. Do not add a sanitizer job back without the
@@ -69,22 +70,18 @@ Working notes for this repo live OUTSIDE it, at
 ## Build and test
 
 ```
-cd prober && ./build.sh                 # the prober + its unit tests
-ci/prober/test.sh                          # full local gate, 28 suites
+ci/prober/build.sh                         # the prober + its unit tests
+ci/prober/test.sh                          # every C and shell suite, no server
+ci/tools/lint.sh                           # shellcheck and the other checks without a build
 # Optional local tools (not wired into CI):
 ci/prober/verify-impact --explain          # what a diff selects (omit --base for the working tree)
 ci/prober/pr-impact --budget 90            # actually run the selected fast lane
 ```
 
-Repo-root shellcheck, exactly as CI runs it — must exit 0:
-
-```
-shellcheck -x --source-path=prober ci/prober/*.sh ci/prober/verify-impact \
-  ci/prober/pr-impact ci/prober/pr-memcheck ci/prober/scenarios/*/driver.sh
-```
-
-A bare `shellcheck` without `-x` cannot follow `. ./lib.sh` and reports spurious
-SC2034 on variables the library consumes. Use the form above.
+`ci/tools/lint.sh` must exit 0. A bare `shellcheck` without
+`-x --source-path=ci/prober` cannot follow `. ./lib.sh` and reports spurious SC2034 on
+variables the library consumes. Everything else that CI runs is a script in
+`ci/tools/` too: [.github/CI.md](.github/CI.md) has the table.
 
 ## House rules that bite
 
