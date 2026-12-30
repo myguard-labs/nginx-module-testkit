@@ -167,6 +167,10 @@ typedef struct {
 
     backend_fault   faults[BACKEND_MAX_FAULTS];
     size_t          n_faults;
+
+    /* The seed value being decoded. Here and not in a local, because a die() in
+     * the decoder can jump past the parser: backend_free() still finds it. */
+    unsigned char  *decoding;
 } backend_script;
 
 

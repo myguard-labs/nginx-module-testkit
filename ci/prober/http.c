@@ -3630,7 +3630,7 @@ done:
 /*
  * ASCII-only case fold, deliberately NOT tolower()/strncasecmp().
  *
- * Measured under LC_ALL=tr_TR.UTF-8 (locale-hostility CI leg,
+ * Measured under LC_ALL=tr_TR.UTF-8 (ci/tools/selftests.sh,
  * http_locale_check.c): glibc's tr_TR LC_CTYPE table makes 'I' and 'i'
  * fixed points of tolower()/toupper() -- tolower('I') == 'I', not 'i' --
  * rather than folding them onto each other the way the C locale does, and

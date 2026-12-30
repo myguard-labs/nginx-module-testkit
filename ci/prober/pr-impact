@@ -208,13 +208,14 @@ report_phase() {   # $1=index(1-5) $2=name $3=status(ok|not_ok) $4=classificatio
 # CodeRabbit, pr-impact:224). Both phases link the same consumer source set;
 # phase 3 keeps its OWN copy deliberately (its -O0 pinned-toolchain memcheck
 # build must stay independent of ambient $CC -- see the phase 3 header note).
-LIB="json.c http.c util.c rules.c assert.c backend.c"
+LIB="json.c http.c h2.c util.c rules.c assert.c backend.c"
 LDFLAGS="${LDFLAGS:-}"
 if command -v pkg-config >/dev/null 2>&1; then
     LDFLAGS="$LDFLAGS $(pkg-config --libs openssl 2>/dev/null || echo '-lssl -lcrypto')"
     LDFLAGS="$LDFLAGS $(pkg-config --libs zlib 2>/dev/null || echo '-lz')"
+    LDFLAGS="$LDFLAGS $(pkg-config --libs libnghttp2 2>/dev/null || echo '-lnghttp2')"
 else
-    LDFLAGS="$LDFLAGS -lssl -lcrypto -lz"
+    LDFLAGS="$LDFLAGS -lssl -lcrypto -lz -lnghttp2"
 fi
 LDLIBS="$LDFLAGS"
 CC="${CC:-cc}"
@@ -430,13 +431,14 @@ else
     # -O0/pinned-toolchain memcheck build must stay independent of whatever
     # phases 1/2 use for $CC, so it must not silently start sharing a mutable
     # variable name with them.
-    VG_LIB="json.c http.c util.c rules.c assert.c backend.c"
+    VG_LIB="json.c http.c h2.c util.c rules.c assert.c backend.c"
     VG_LDFLAGS="${LDFLAGS:-}"
     if command -v pkg-config >/dev/null 2>&1; then
         VG_LDFLAGS="$VG_LDFLAGS $(pkg-config --libs openssl 2>/dev/null || echo '-lssl -lcrypto')"
         VG_LDFLAGS="$VG_LDFLAGS $(pkg-config --libs zlib 2>/dev/null || echo '-lz')"
+        VG_LDFLAGS="$VG_LDFLAGS $(pkg-config --libs libnghttp2 2>/dev/null || echo '-lnghttp2')"
     else
-        VG_LDFLAGS="$VG_LDFLAGS -lssl -lcrypto -lz"
+        VG_LDFLAGS="$VG_LDFLAGS -lssl -lcrypto -lz -lnghttp2"
     fi
     while IFS= read -r t; do
         [ -n "$t" ] || continue
@@ -488,7 +490,15 @@ else
         if timeout "$left" valgrind --error-exitcode=99 --leak-check=full \
             --errors-for-leak-kinds=definite "${VG_SUPP_ARGS[@]}" \
             "$vg_bin" >"$WORK/p3_run_$t.log" 2>&1; then
-            :
+            # The exit status is the parent's alone. A forked child reports here.
+            if grep -qE '^==[0-9]+== .*(ERROR SUMMARY: [1-9]|definitely lost: [1-9])' \
+                "$WORK/p3_run_$t.log"; then
+                p3_rc=1
+                p3_detail="$p3_detail $t: a child process has a memcheck error;"
+            elif ! grep -qE '^==[0-9]+== ERROR SUMMARY: 0 errors' "$WORK/p3_run_$t.log"; then
+                p3_rc=1
+                p3_detail="$p3_detail $t: memcheck wrote no ERROR SUMMARY;"
+            fi
         else
             rc=$?
             if [ "$rc" -eq 124 ]; then

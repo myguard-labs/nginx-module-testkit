@@ -14,7 +14,7 @@ differs from the maintainer's.
 
 The sharpest of the three, and the only one here with a proven finding behind it.
 
-Two hostile locales are generated in CI and the prober's own self-test suite is
+Two hostile locales are generated in CI Deep and the prober's own self-test suite is
 re-run under each:
 
 | Locale | Hazard |

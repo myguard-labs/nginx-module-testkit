@@ -39,7 +39,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 PR_MEMCHECK_SRC="$PWD/pr-memcheck"
 
-PLANNED=9
+PLANNED=11
 tests_run=0
 failures=0
 
@@ -123,7 +123,7 @@ EOF
 
 # --- pr-memcheck under test, VG_LIB swapped to the fixture's single lib.c ----
 make_pr_memcheck_copy() {   # $1 = dest path
-    sed -e 's/^\([[:space:]]*\)VG_LIB="json\.c http\.c util\.c rules\.c assert\.c backend\.c"$/\1VG_LIB="lib.c"/' \
+    sed -e 's/^\([[:space:]]*\)VG_LIB="[^"]*"$/\1VG_LIB="lib.c"/' \
         "$PR_MEMCHECK_SRC" >"$1"
     grep -qE '^[[:space:]]*VG_LIB="lib\.c"$' "$1" || {
         echo "make_pr_memcheck_copy: VG_LIB= substitution did not match pr-memcheck's source -- fixture out of sync" >&2
@@ -210,7 +210,7 @@ fi
 # is a real "here is where the coverage lives" pointer, not a bare ok that would
 # pass no matter what it said).
 BLANKED="$REPO/pr-memcheck-blanked"
-sed -e 's/^\([[:space:]]*\)VG_LIB="json\.c http\.c util\.c rules\.c assert\.c backend\.c"$/\1VG_LIB="lib.c"/' \
+sed -e 's/^\([[:space:]]*\)VG_LIB="[^"]*"$/\1VG_LIB="lib.c"/' \
     -e 's/^NATIVE_ORACLE=.*/NATIVE_ORACLE=""/' \
     -e 's/^WEEKLY_OWNER=.*/WEEKLY_OWNER=""/' \
     "$PR_MEMCHECK_SRC" >"$BLANKED"
@@ -312,6 +312,31 @@ if [ "$prm_rc" -eq 2 ] && [ ! -e "$PWN_MARKER" ]; then
 else
     ok 1 "a --budget with a command substitution is rejected (exit 2) and does NOT execute it"
     diag "rc=$prm_rc marker-exists=$( [ -e "$PWN_MARKER" ] && echo yes || echo no )"
+fi
+
+# =========================== 10: a hidden summary is not a clean run =========
+set_rows "$(printf 'clean_test\tfast')"
+VALGRIND_OPTS=-q run_prm --budget 45
+line="$(tap_line_matching 'clean_test')"
+case "$line" in
+    "not ok"*"no ERROR SUMMARY"*) ok 0 "a -q that hides the summary reds the target" ;;
+    *) ok 1 "a -q that hides the summary reds the target"; diag "got: $line" ;;
+esac
+
+# =========================== 11: the real library lists agree ================
+# Every case above swaps the list for a fixture, so a unit missing from the real
+# one would show only as "build failed" on somebody's change.
+want="$(sed -n 's/^LIB="\(.*\)"$/\1/p' build.sh)"
+stale=""
+for f in pr-memcheck pr-impact coverage-director.sh fuzz/fuzz.sh perf/cachegrind-scale.sh; do
+    lists="$(sed -n 's/^ *\(VG_\)\{0,1\}LIB="\(.*\)"$/\2/p' "$f" | sort -u)"
+    [ "$lists" = "$want" ] || stale="$stale $f"
+done
+if [ -n "$want" ] && [ -z "$stale" ]; then
+    ok 0 "every script links the library units that build.sh links"
+else
+    ok 1 "every script links the library units that build.sh links"
+    diag "differ from build.sh ('$want'):$stale"
 fi
 
 if [ "$tests_run" -ne "$PLANNED" ]; then

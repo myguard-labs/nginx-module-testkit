@@ -54,7 +54,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-PLANNED=12
+PLANNED=35
 tests_run=0
 failures=0
 
@@ -257,7 +257,7 @@ fi
 #
 # WHY THIS PAIR ASSERTS THE LOG, NOT THE EXIT CODE. Whether a leaked fd bumps
 # memcheck's error count (and so trips --error-exitcode=99) is VERSION-
-# DEPENDENT: valgrind 3.24 counts it as an error and exits 99, but other
+# DEPENDENT: valgrind 3.23 counts it as an error and exits 99, but other
 # versions on the CI fleet report the open fd purely informationally and exit
 # 0. The portable, version-independent guarantee --track-fds gives is the LOG
 # LINE naming the leaked descriptor and its open site -- which is exactly what
@@ -308,7 +308,7 @@ fi
 # --- 11/12: still-open descriptors are DISCOUNTED from the error count
 #
 # The counterpart to 9/10. --track-fds=all is what makes an fd leak visible,
-# but on a valgrind that counts each still-open descriptor as an error (3.24
+# but on a valgrind that counts each still-open descriptor as an error (3.23
 # does; see the version note above) it also makes the ERROR SUMMARY figure
 # non-zero on a perfectly clean run. nginx always exits holding several open
 # descriptors -- the two logs, the stderr dup, the listening socket, the
@@ -324,6 +324,7 @@ fi
 # happens to share the log with open descriptors.
 cat > "$SCRATCH/vg_fdonly.log" <<'EOF'
 ==1234== Memcheck, a memory error detector
+==1234== Using Valgrind-3.24.0 and LibVEX; rerun with -h for copyright info
 ==1234== FILE DESCRIPTORS: 5 open (3 std) at exit.
 ==1234== Open AF_INET socket 6: 127.0.0.1:8080 <-> <unbound>
 ==1234== Open file descriptor 5: /tmp/prefix/logs/access.log
@@ -353,6 +354,7 @@ fi
 # cannot fail -- exactly what the rest of this file exists to rule out.
 cat > "$SCRATCH/vg_fdplus.log" <<'EOF'
 ==1234== Memcheck, a memory error detector
+==1234== Using Valgrind-3.24.0 and LibVEX; rerun with -h for copyright info
 ==1234== Invalid read of size 4
 ==1234==    at 0x400123: main (x.c:5)
 ==1234== FILE DESCRIPTORS: 5 open (3 std) at exit.
@@ -377,6 +379,144 @@ if prober_scrape_valgrind >"$SCRATCH/fdplus.out" 2>&1; then
 else
     ok 0 "VACUITY PROOF: a real error sharing the log with open fds is STILL caught"
 fi
+
+# --- 13+: every process is judged by its own, complete report ---------------
+#
+# scrape NAME WANT TEXT: judge $PROBER_PREFIX as run.sh and run-scenario.sh do,
+# want the exit status and the text in the output.
+scrape() {
+    local rc=0
+    prober_scrape_valgrind >"$SCRATCH/out" 2>&1 || rc=$?
+    if [ "$rc" -eq "$2" ] && { [ -z "$3" ] || grep -qF -- "$3" "$SCRATCH/out"; }; then
+        ok 0 "$1"
+    else
+        ok 1 "$1 (got rc=$rc, want $2 and '$3')"
+        sed 's/^/# /' "$SCRATCH/out"
+    fi
+}
+# prefix NAME: a fresh run directory. report PID VERSION [LINE...]: one report.
+prefix() {
+    export PROBER_PREFIX="$SCRATCH/$1"
+    mkdir -p "$PROBER_PREFIX/logs" "$PROBER_PREFIX/conf"
+}
+report() {
+    local pid="$1" version="$2" line
+    shift 2
+    {
+        echo "==$pid== Memcheck, a memory error detector"
+        echo "==$pid== Using Valgrind-$version and LibVEX; rerun with -h for copyright info"
+        for line in "$@"; do echo "==$pid== $line"; done
+    } >"$PROBER_PREFIX/logs/valgrind.$pid"
+}
+none='ERROR SUMMARY: 0 errors from 0 contexts (suppressed: 0 from 0)'
+one='ERROR SUMMARY: 1 errors from 1 contexts (suppressed: 0 from 0)'
+unset PROBER_ALLOW_LOG
+export PROBER_VALGRIND=valgrind
+
+prefix both-clean
+report 10 3.24.0 "$none"; report 11 3.24.0 "$none"
+echo '[notice] 10#0: start worker process 11' >"$PROBER_PREFIX/logs/error.log"
+scrape "the master and a worker, both clean" 0 ""
+
+report 11 3.24.0 "$one"
+scrape "a clean master does not excuse an error in its worker" 1 "1 error(s) in valgrind.11"
+
+report 11 3.24.0
+scrape "a clean master does not excuse a worker that never wrote a summary" 1 "without an ERROR SUMMARY in valgrind.11"
+
+report 11 3.24.0 "$one" "$none"
+scrape "a clean summary does not excuse an earlier one in the same report" 1 "1 error(s) in valgrind.11"
+
+report 11 3.24.0 "ERROR SUMMARY: 1,234 errors from 3 contexts (suppressed: 0 from 0)"
+scrape "a count with a thousands separator is read" 1 "1234 error(s)"
+
+# The leak of leaky.c again, under -q: exit 0 and an empty report.
+prefix quiet
+valgrind -q --log-file="$PROBER_PREFIX/logs/valgrind.%p" "$SCRATCH/leaky" >/dev/null 2>&1
+valgrind -q --log-file="$PROBER_PREFIX/logs/valgrind.%p" "$SCRATCH/leaky" >/dev/null 2>&1
+scrape "-q hides the summary, and that is not a clean run" 1 "without an ERROR SUMMARY"
+
+prefix nothing
+scrape "valgrind was asked for and left no report" 1 "nothing was checked"
+PROBER_VALGRIND='' scrape "no valgrind run, no report: nothing to judge" 0 ""
+
+prefix master-only
+report 10 3.24.0 "$none"
+scrape "only the master left a report" 1 "only 1 valgrind report"
+echo 'master_process off;' >"$PROBER_PREFIX/conf/nginx.conf"
+scrape "master_process off has one process and one report" 0 ""
+echo 'daemon off; master_process off;' >"$PROBER_PREFIX/conf/nginx.conf"
+scrape "master_process off behind another directive" 0 ""
+
+prefix daemon-on
+echo 'daemon on;' >"$PROBER_PREFIX/conf/nginx.conf"
+report 9 3.24.0 "$none"; report 10 3.24.0 "$none"
+scrape "the report of the launcher does not stand in for a worker" 1 "only 2 valgrind report"
+report 11 3.24.0 "$none"
+scrape "launcher, master and worker are complete" 0 ""
+
+prefix two-workers
+report 10 3.24.0 "$none"; report 11 3.24.0 "$none"
+cat >"$PROBER_PREFIX/logs/error.log" <<'L'
+2026/12/30 10:00:00 [notice] 10#10: start worker process 11
+2026/12/30 10:00:00 [notice] 10#10: start worker process 12
+2026/12/30 10:00:01 [notice] 20#20: start worker process 21
+L
+scrape "one clean worker does not stand in for another" 1 "worker process 12 left no valgrind report"
+report 12 3.24.0 "$none"
+scrape "workers of a new binary run without valgrind" 0 ""
+
+# 3.23 is the first that counts an open descriptor.
+prefix valgrind-3.23
+report 10 3.23.0 "$none"
+report 11 3.23.0 "Open file descriptor 5: /tmp/prefix/logs/access.log" "$one"
+scrape "an open descriptor alone is no finding on 3.23" 0 ""
+report 11 3.23.0 "Conditional jump or move depends on uninitialised value(s)" \
+    "Open file descriptor 5: /tmp/prefix/logs/access.log" \
+    "ERROR SUMMARY: 2 errors from 2 contexts (suppressed: 0 from 0)"
+scrape "an error beside an open descriptor is found on 3.23" 1 "1 error(s) in valgrind.11"
+
+# Valgrind 3.22 (Ubuntu 24.04) lists the open descriptors and does not count them.
+prefix old-valgrind
+report 10 3.22.0 "$none"
+report 11 3.22.0 "Conditional jump or move depends on uninitialised value(s)" \
+    "Open file descriptor 5: /tmp/prefix/logs/access.log" \
+    "Open file descriptor 4: /tmp/prefix/logs/error.log" "$one"
+scrape "open descriptors do not hide an error on a valgrind that does not count them" 1 "1 error(s) in valgrind.11"
+
+# A scenario that kills a worker itself, or replaces the master with USR2.
+prefix killed
+report 10 3.24.0 "$none"; report 11 3.24.0
+echo '2026/01/01 00:00:00 [alert] 10#0: worker process 11 exited on signal 9' >"$PROBER_PREFIX/logs/error.log"
+scrape "a SIGKILL nobody declared is a failure" 1 "without an ERROR SUMMARY in valgrind.11"
+PROBER_ALLOW_LOG='worker process [0-9]+ exited on signal 9' \
+    scrape "a SIGKILL the scenario declares in PROBER_ALLOW_LOG is not" 0 "killed or replaced itself"
+report 12 3.24.0
+PROBER_ALLOW_LOG='worker process [0-9]+ exited on signal 9' \
+    scrape "... and it excuses only the worker that was killed" 1 "without an ERROR SUMMARY in valgrind.12"
+
+prefix upgraded
+report 10 3.24.0 "$none"; report 11 3.24.0
+echo '2026/01/01 00:00:00 [notice] 10#0: start new binary process 11' >"$PROBER_PREFIX/logs/error.log"
+scrape "the child that became the new binary has no summary to write" 0 "killed or replaced itself"
+
+# On TERM the master kills a slow worker, so prober_stop must ask with QUIT first.
+prefix stop
+python3 -c '
+import os, signal, sys, time
+def leave(sig, frame):
+    open(sys.argv[1], "w").write(signal.Signals(sig).name)
+    os._exit(0)
+signal.signal(signal.SIGQUIT, leave)
+signal.signal(signal.SIGTERM, leave)
+open(sys.argv[1] + ".ready", "w").close()
+time.sleep(60)' "$PROBER_PREFIX/signal" &
+# shellcheck disable=SC2034  # read by prober_stop
+PROBER_SERVER_PID=$!
+for _ in $(seq 1 100); do [ ! -e "$PROBER_PREFIX/signal.ready" ] || break; sleep 0.1; done
+prober_stop
+ok "$([ "$(cat "$PROBER_PREFIX/signal")" = SIGQUIT ] && echo 0 || echo 1)" \
+    "prober_stop asks a server under valgrind to leave with QUIT"
 
 if [ "$tests_run" -ne "$PLANNED" ]; then
     diag "planned $PLANNED tests, ran $tests_run"

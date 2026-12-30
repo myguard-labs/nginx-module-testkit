@@ -105,6 +105,12 @@ Lines executed:73.51% of 487
 > (`gcov -o "$WORK"`, or `gcovr --gcov-object-directory`), and treat a `0 of 0`
 > total as a plumbing bug, never as a result.
 
+> **A module that nginx built.** gcc ran in the nginx source tree there, so gcov has
+> to look for its files from that directory: `gcovr --object-directory "$BUILD"`, the
+> tree with the `Makefile`. Without it gcovr says `no_working_dir_found`. Do not pass
+> `--gcov-ignore-errors=no_working_dir_found`: it leaves out the files it could not
+> read, so lines disappear from the total and the percentage goes up.
+
 > **Check your driver's dispatch before trusting the baseline.** The substring
 > chain above is written longest-match-first for a reason: `strstr("_js")`
 > matches `corpus_json/` too, so the naive ordering silently routes every JSON

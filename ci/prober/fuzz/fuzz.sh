@@ -11,8 +11,14 @@
 # is no "report and continue" path, only the process living or dying.
 #
 # fuzz needs clang (-fsanitize=fuzzer) and mutates unbounded, so it is a
-# scheduled discovery job, never on the per-commit path. It writes new crashers
-# to crashes/<t>/ for triage.
+# CI Deep job, never on the per-commit path. SECONDS (default 60) is per target.
+# It writes new crashers to crashes/<t>/ for triage.
+#
+# A target is a fuzz_<t>.c with its seeds in corpus/<t>/. To keep a crasher, put
+# it there: a seed anywhere else would look replayed and never be, so it is an
+# error.
+#
+# Exit: 0 clean, 1 a target crashed or could not run, 2 bad usage or layout.
 set -euo pipefail
 
 cd "$(dirname "$0")"
@@ -40,7 +46,18 @@ else
     LDLIBS="-lssl -lcrypto -lz -lnghttp2"
 fi
 
-TARGETS="json http memcached resp rules backend"
+TARGETS=""
+for f in fuzz_*.c; do
+    [ "$f" != fuzz_standalone.c ] || continue
+    t="${f#fuzz_}"
+    TARGETS="$TARGETS ${t%.c}"
+done
+for d in corpus/*; do
+    if [ ! -d "$d" ] || [ -L "$d" ] || [[ " $TARGETS " != *" ${d#corpus/} "* ]]; then
+        echo "$d: no target replays this, seeds belong in corpus/<target>/" >&2
+        exit 2
+    fi
+done
 
 SAN="-fsanitize=address,undefined -fno-omit-frame-pointer"
 export ASAN_OPTIONS="${ASAN_OPTIONS:-detect_leaks=1:halt_on_error=1}"
@@ -54,8 +71,9 @@ replay)
     rc=0
     for t in $TARGETS; do
         bin="replay_$t"
+        # $CC is split into words, like in build.sh: the 32-bit job sets "gcc -m32".
         # shellcheck disable=SC2086
-        "$CC" -O1 -g -std=c11 $SAN \
+        $CC -O1 -g -std=c11 $SAN \
             -o "$bin" "fuzz_$t.c" fuzz_standalone.c $LIBPATHS $LDLIBS
         echo "== replay $t =="
         # A target with an empty corpus dir runs (the dir exists, readdir yields
@@ -73,10 +91,16 @@ replay)
     ;;
 fuzz)
     secs="${2:-60}"
+    # 0 would fuzz the first target forever.
+    if ! [[ "$secs" =~ ^[1-9][0-9]{0,4}$ ]]; then
+        echo "usage: $0 fuzz [seconds, 1 to 99999]" >&2
+        exit 2
+    fi
     if ! command -v clang >/dev/null 2>&1; then
         echo "fuzz mode needs clang (-fsanitize=fuzzer); not found" >&2
         exit 2
     fi
+    rc=0
     for t in $TARGETS; do
         bin="fuzz_$t.bin"
         mkdir -p "crashes/$t"
@@ -86,11 +110,15 @@ fuzz)
             -o "$bin" "fuzz_$t.c" $LIBPATHS $LDLIBS
         echo "== fuzz $t (${secs}s) =="
         # -artifact_prefix routes any crasher into the per-target dir. A crash
-        # returns nonzero; run every target rather than bailing on the first so
-        # one clean target does not mask a dirty one -- ci collects the dirs.
-        ./"$bin" -max_total_time="$secs" -artifact_prefix="crashes/$t/" \
-            "corpus/$t" || true
+        # returns nonzero; run every target rather than bailing on the first, so
+        # that one crash does not hide the next.
+        if ! ./"$bin" -max_total_time="$secs" -artifact_prefix="crashes/$t/" \
+            "corpus/$t"; then
+            echo "!! fuzz $t FAILED" >&2
+            rc=1
+        fi
     done
+    exit "$rc"
     ;;
 *)
     echo "usage: $0 {replay|fuzz [seconds]}" >&2

@@ -1,0 +1,53 @@
+name: Self-tests
+
+# The tests of the prober itself, without a server (ci/tools/selftests.sh), and the check
+# that the JSON parser stays linear. CI Deep calls this with more builds, and with the
+# locales that have broken a parser before.
+
+on:
+  workflow_call:
+    inputs:
+      variants:
+        description: "Of: gcc clang san tr_TR de_DE"
+        type: string
+        default: gcc clang
+
+concurrency:
+  group: selftest-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  selftest:
+    name: Self-tests
+    runs-on: ${{ fromJSON(!github.event.pull_request.head.repo.fork && vars.POOL || '["ubuntu-latest"]') }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get -o DPkg::Lock::Timeout=120 update
+          sudo apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends \
+            build-essential clang libssl-dev zlib1g-dev libnghttp2-dev valgrind gcovr jq locales openssl
+
+      - name: Generate the locales
+        run: |
+          for l in tr_TR de_DE; do
+              sudo localedef -i "$l" -f UTF-8 "/usr/lib/locale/$l.utf8"
+          done
+
+      - name: Self-tests
+        env:
+          VARIANTS: ${{ inputs.variants }}
+        run: |
+          read -ra selected <<<"$VARIANTS"
+          ci/tools/selftests.sh "${selected[@]}"
+
+      # Counts instructions, not seconds, so a busy runner does not change the answer.
+      - name: The JSON parser stays linear
+        run: ci/prober/perf/cachegrind-scale.sh

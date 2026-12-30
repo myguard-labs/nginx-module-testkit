@@ -59,8 +59,7 @@
 #     keeps going with the rest -- it does not install dependencies.
 #   * label-autoconf also emits a STREAM .so; it is built and staged, but the
 #     harness's stream client is PARKED, so no scenario drives it yet.
-#   * Sanitizer legs are not wired here (the scenario CI job owns that). Add a
-#     --san flag mirroring ci.yml's SAN_CC/SAN_LD if that is ever wanted.
+#   * Sanitizer builds are not wired here.
 #
 set -euo pipefail
 
@@ -116,7 +115,7 @@ case "$FLAVOR" in
     *)     die "unknown flavor '$FLAVOR' (expected nginx or angie)" ;;
 esac
 
-# Checksums for the versions ci.yml pins. An unpinned version still builds, but
+# Checksums for the versions that .github/versions.env pins. An unpinned version still builds, but
 # without a checksum to verify -- warn loudly rather than silently trusting the
 # download, since a tampered tarball would be compiled and run.
 sha_for() {
@@ -251,7 +250,7 @@ else
     want="$(sha_for "${FLAVOR}-${VERSION}")"
     if [ -n "$want" ]; then
         echo "$want  $TMP/srv.tar.gz" | sha256sum -c - >/dev/null \
-            || die "checksum MISMATCH for ${FLAVOR}-${VERSION} -- refusing to build a tarball that is not what ci.yml pins"
+            || die "checksum MISMATCH for ${FLAVOR}-${VERSION} -- refusing to build a tarball that is not what .github/versions.env pins"
         echo "==> checksum verified"
     else
         echo "!!! no pinned checksum for ${FLAVOR}-${VERSION} -- building an UNVERIFIED tarball" >&2

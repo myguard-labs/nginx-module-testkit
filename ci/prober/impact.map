@@ -195,8 +195,8 @@ SEMANTIC	src/ngx_test_probe_arm.c	t/*	fast
 # The probe renderer (src/ngx_test_probe.c) emits the document schema_test.c and
 # schema_emitter_test.sh pin the SHAPE of, and every scenario boots a server
 # built from it. probe-schema.json is the checked-in shape contract those tests
-# read. A change to either selects the two schema gates (which run in the
-# selftest job, no server) plus the scenario tree (which boots the live probe).
+# read. A change to either selects the two schema gates (which run with the
+# self-tests, no server) plus the scenario tree (which boots the live probe).
 SEMANTIC	src/ngx_test_probe.c	schema_test	fast
 SEMANTIC	src/ngx_test_probe.c	scenarios/*	fast
 SEMANTIC	probe-schema.json	schema_test	fast
@@ -209,6 +209,10 @@ SEMANTIC	docs/attack-hostile-input.md	capability_inventory_test.sh	fast
 SEMANTIC	ci/prober/impact.map	verify_impact_test.sh	fast
 SEMANTIC	ci/prober/verify-impact	verify_impact_test.sh	fast
 SEMANTIC	ci/prober/pr-memcheck	pr_memcheck_test	fast
+
+# The fuzz runner has its own self-test, with a target that crashes on demand.
+SEMANTIC	ci/prober/fuzz/fuzz.sh	fuzz_runner_test.sh	fast
+SEMANTIC	ci/prober/fuzz/fuzz_standalone.c	fuzz_runner_test.sh	fast
 
 # --- SLOW: owners that only run out-of-band (Valgrind/weekly/soak), not on
 # every PR. verify-impact reports these under the "slow" lane so --explain

@@ -26,7 +26,8 @@ cd "$(dirname "$0")"
 # replaces the allocator and ignores these, and MALLOC_CHECK_'s abort path can
 # fire inside ASan's own bookkeeping (lib.sh:88). build.sh built every binary
 # below with one SAN flag, so probing any one settles it for all.
-probe_bin="$(printf '%s\n' *_test.c ../../t/*_test.c | sed -n 's/\.c$//p;q')"
+# sed reads to the end: with q, printf can get a broken pipe and pipefail ends the run.
+probe_bin="$(printf '%s\n' *_test.c ../../t/*_test.c | sed -n '1s/\.c$//p')"
 if [ -n "${probe_bin:-}" ] && [ -e "$probe_bin" ] \
    && ! grep -qa '__asan_\|__ubsan_' "$probe_bin"; then
     export MALLOC_PERTURB_=165

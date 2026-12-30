@@ -33,12 +33,12 @@ a partially-initialised struct), and memcheck or a delta oracle for pool leaks.
 ## Trap 1 — `--track-fds=all` makes the gate unsatisfiable on nginx
 
 `ci/prober/valgrind-scenarios.sh` ships `--track-fds=all`, and
-`prober_scrape_valgrind` gates on `ERROR SUMMARY: [1-9]`. On valgrind 3.24 those
-two combine into a gate no module can pass.
+`prober_scrape_valgrind` is red on errors in `ERROR SUMMARY`. From valgrind 3.23 on
+those two would combine into a gate no module can pass.
 
 A healthy nginx worker always exits holding descriptors open: `error.log`,
 `access.log`, the stderr dup, the listening socket, the AF_UNIX master/worker
-channel. `--track-fds=all` reports each one, and on 3.24 each counts toward
+channel. `--track-fds=all` reports each one, and from 3.23 each counts toward
 `ERROR SUMMARY`.
 
 Measured against a real consumer, scenario with **zero faults armed**, all seven

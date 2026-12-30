@@ -1,5 +1,10 @@
 # nginx-module-testkit
 
+[![CI](https://github.com/myguard-labs/nginx-module-testkit/actions/workflows/ci.yml/badge.svg)](https://github.com/myguard-labs/nginx-module-testkit/actions/workflows/ci.yml)
+[![CI Deep](https://github.com/myguard-labs/nginx-module-testkit/actions/workflows/ci-deep.yml/badge.svg)](https://github.com/myguard-labs/nginx-module-testkit/actions/workflows/ci-deep.yml)
+
+What runs when, and how to run it locally: [.github/CI.md](.github/CI.md).
+
 Functional + leak testing for nginx and Angie modules, in C, with no Perl and
 no version banner sniffing.
 
@@ -97,8 +102,8 @@ green run proving nothing:
   races that helgrind and TSan cannot see at all — a leaked or diverged counter
   across nginx's fork()ed workers, not the interleaving itself. Verified on
   nginx and angie 1.12.0.
-- **[Environmental hostility](docs/attack-environment.md)** — the
-  `locale-hostility` CI job re-runs the self-tests under `tr_TR.UTF-8` and
+- **[Environmental hostility](docs/attack-environment.md)** — CI Deep
+  runs the self-tests again under `tr_TR.UTF-8` and
   `de_DE.UTF-8` (both have caught a real bug), and `syscall-allowlist` traces
   what the worker actually does rather than what it claims. `clock-jump`
   LD_PRELOADs libfaketime to step the worker's wall clock backwards mid-run and
@@ -136,98 +141,6 @@ case, break the code to prove the case, ship it. Worked end to end on
 [nginx-strip-filter-module](https://github.com/myguard-labs/nginx-strip-filter-module),
 which went 77.21% → 99.79% that way, with two tests caught being vacuous by
 their own controls.
-
-## What this repo's own CI is for — and what it is not
-
-The section above is what the tool does to a *consumer's* module. This one is a
-narrower question: what does **this repo's own CI** spend its budget proving?
-
-**This is a probe tool for nginx. It is not an nginx module, and it is not a
-test suite for nginx itself.**
-
-That distinction decides what belongs in CI here. The thing under test is *our
-own code* — the `prober` binary, its rule parser, the probe's JSON emitter, the
-shell plumbing that boots a server and diffs snapshots. nginx is the fixture we
-run our tool against, not the subject. When a scenario boots nginx, it is there
-to give the prober something real to talk to.
-
-Concretely:
-
-- **We test our test tool.** Does the parser accept the rules it should and
-  reject the ones it should not? Does a snapshot diff report the delta that is
-  actually there? Does a gate fail when its own control is broken? That is the
-  whole job.
-- **We do not test nginx's memory safety.** nginx upstream has its own
-  sanitizer and fuzzing coverage, and it is far better resourced than ours.
-  Instrumenting nginx core here spends our CI budget re-testing someone else's
-  code, and every finding it could produce is a finding for upstream, not for
-  this repo.
-- **ASan/UBSan coverage:** No sanitizer instrumentation on nginx itself (the
-  `selftest`, `scenario`, and mutation gates do not compile nginx under ASan/UBSan).
-  The parser fuzz targets run deterministic replay under gcc + ASan/UBSan on every
-  PR (`fuzz-replay` job) to catch memory safety issues in the rule parser; this is
-  a Decided policy, not a gap. The sanitizer legs for the main prober binary and
-  the full test suite were removed 2026-07-30 — they cost multi-minute wall-clock
-  on the shared builder and were a steady source of flakes. The selftest suites,
-  the mutation gates, and the scenario oracles are what actually prove the tool
-  works; parser memory safety is proven separately by fuzz-replay.
-
-The known cost of that last rule, recorded so nobody has to rediscover it:
-`ci/prober/rules.c` and `ci/prober/json.c` are parsers, and dropping the sanitizer
-selftest legs removes the only automated check for an out-of-bounds read or a
-use-after-free inside them. If a parser bug is ever suspected, the move is a
-one-off local sanitizer build (`SAN=1 ci/prober/test.sh` still works and is not
-going away), not a new permanent CI leg.
-
-**Also not in scope:** valgrind on nginx, whole-server fuzzing, and performance
-benchmarking of nginx itself. Fuzzing our *own* parser is in scope and stays.
-
-**Do not add a test here that the Perl suite can already do.** A consuming
-module has `Test::Nginx::Socket` and its own `.t` files, and that is the right
-home for ordinary request/response behaviour: status codes, headers, body
-content, rewrites, `error_page`, config permutations. This harness exists for
-the assertions the Perl suite structurally *cannot* make — what the worker looks
-like from the inside, before and after: cycle-pool bytes, descriptor counts,
-slab pages, allocation neutrality across a request or a reload. If a proposed
-scenario could be written as a `.t` file with no probe snapshot, write it as a
-`.t` file. The overlap is not free: a second suite asserting the same thing is
-another place to update when behaviour changes, and it dilutes the signal this
-one exists to give.
-
-### The test that decides it, for scenarios
-
-Booting or reloading nginx does **not** make a scenario out of scope. The
-question is what the *oracle asserts*:
-
-- If it asserts that **our measurement stays correct** — cycle-pool counters
-  equal across a reload, fd accounting flat under pressure, the prober's reader
-  framing a pipelined response correctly — it is in scope. Reloads and signals
-  are precisely where module leaks surface, so most of the `reload-*` and
-  `usr2-*` scenarios are core tool coverage despite looking nginx-shaped.
-- If it asserts that **nginx does its own job** — resolves a location, serves an
-  `error_page`, runs a subrequest without corrupting the parent — that is
-  upstream's to prove. Removed 2026-07-28: `config-matrix`, `event-methods`,
-  `internal-redirect`, `subrequest`.
-
-Two that read as nginx-behaviour from their names are deliberately kept, because
-our own C names them as the thing that proves it. `keepalive-bleed` is the
-negative control for the prober's framing-aware reader — `ci/prober/http.c` points
-at it for the conn-reuse split, and it is the shape `stateful-property-fuzz`
-builds its pipeline kind on. `clock-jump` LD_PRELOADs libfaketime on purpose, to
-prove a timer parked before a backward wall-clock step still fires on schedule
-after it — i.e. that elapsed time is measured on `CLOCK_MONOTONIC` and cannot be
-walked backwards by a stepping wall clock. It runs with
-`FAKETIME_DONT_FAKE_MONOTONIC=1`, because faking the monotonic clock too would
-measure libfaketime rather than the server; see
-[docs/attack-environment.md](docs/attack-environment.md).
-
-`zone-exhaustion` went on the same date for a worse reason. Its name promised
-zone exhaustion; its `nginx.conf` set `worker_connections 10`; its rule sent two
-sequential `Connection: close` requests and asserted `status=200`. Nothing ever
-approached the limit, and no `limit_conn` or `limit_req` existed anywhere in the
-tree. It would have passed with the mechanism it named entirely broken — and a
-gate that cannot fail is the precise defect the rest of this suite exists to
-catch, so it does not get to live in it.
 
 ## The problem, in plain terms
 
@@ -1492,12 +1405,12 @@ and *not* catching it means a green test that asserts nothing.
 **6. Build the prober and run:**
 
 ```sh
-( cd t/harness/prober && ./build.sh )     # builds prober + json_test
+( cd t/harness/ci/prober && ./build.sh )     # builds prober + json_test
 PROBER_PROBE='mymod_probe probezone;' \
 PROBER_PROBE_ZONE='mymod_ban_zone probezone:1m;' \
 PROBER_MODULE=ngx_http_mymod_module.so \
 PROBER_DIRECTIVE=mymod_probe \
-t/harness/prober/run.sh nginx 1.31.3
+t/harness/ci/prober/run.sh nginx 1.31.3
 ```
 
 `PROBER_PROBE` is what fills the `/__probe` location in the conf template;
@@ -1576,7 +1489,7 @@ PROBER_RULES="t/harness/rules/stock/*.rule t/prober/rules/*.rule" \
 PROBER_PROBE='mymod_probe probezone;' \
 PROBER_MODULE=ngx_http_mymod_module.so \
 PROBER_DIRECTIVE=mymod_probe \
-t/harness/prober/run.sh nginx 1.31.3
+t/harness/ci/prober/run.sh nginx 1.31.3
 ```
 
 They target `/__probe` — the one location every consumer already has — so
@@ -2210,9 +2123,18 @@ The gate is **belt and suspenders**, not exit-code-only, because memcheck's
 own default behaviour makes exit-code-only a vacuous check: it reports every
 finding and still exits 0 unless told otherwise. `--error-exitcode=99` is the
 belt (fails the process valgrind directly launched); `prober_scrape_valgrind`
-in `ci/prober/lib.sh` is the suspenders (greps every `$PROBER_PREFIX/logs/
-valgrind.*` log for `ERROR SUMMARY: [1-9]` or `definitely lost: [1-9]`,
-regardless of what any exit code said). `ci/prober/valgrind_scrape_test.sh`
+in `ci/prober/lib.sh` is the suspenders. It reads the report of every process
+(`$PROBER_PREFIX/logs/valgrind.<pid>`) whatever the exit code said, and is red on:
+
+- errors, or a definite leak, in any one of them;
+- a report without an `ERROR SUMMARY`. `-q` hides that line and `kill -9` prevents
+  it, so do not add `-q` to `PROBER_VALGRIND`. A scenario that kills a worker on
+  purpose says so with `PROBER_ALLOW_LOG`, and is then excused for that process;
+- no report at all, or fewer than one for each process: the master and its workers each
+  write their own, and `master_process off` has one;
+- a core dump beside the reports.
+
+`ci/prober/valgrind_scrape_test.sh`
 proves the pairing is load-bearing: it plants the same leak, shows
 `--error-exitcode` catching it and, immediately after, shows the identical
 finding exiting 0 *without* that flag -- the vacuity the belt-and-suspenders
@@ -2266,7 +2188,7 @@ jobs:
           bash tools/ci-build.sh nginx 1.31.3 debug
 
       - name: run scenarios under valgrind
-        working-directory: t/harness/prober
+        working-directory: t/harness/ci/prober
         env:
           PROBER_MODULE: your_module.so
           PROBER_DIRECTIVE: your_probe_directive
@@ -2288,7 +2210,7 @@ a change actually touched) under `--leak-check=full --errors-for-leak-kinds=defi
 targets' leak + uninitialised-read surface instead of minutes for the whole tree.
 
 ```sh
-ci/prober/pr-memcheck --base <merge-base-sha>   # local-only tool; self-test (pr_memcheck_test.sh) runs in the selftest job, but the adapter is not wired into a PR-lane CI job
+ci/prober/pr-memcheck --base <merge-base-sha>   # local-only tool: CI runs its self-test (pr_memcheck_test.sh), not the tool
 ```
 
 It **refuses** any selected target that needs a full nginx boot (a `scenarios/*`
@@ -2836,8 +2758,8 @@ There is nothing to register. The convention is three rules:
    with no C entry point (a CLI, a driver helper); use `*_test.c` for anything
    callable as a function.
 
-The suite runs before any server boots and, in CI, standalone twice (plain and
-`SAN=1`); `test.sh` also turns on `MALLOC_PERTURB_`/`MALLOC_CHECK_` for the
+The suite runs before any server boots and, in CI, standalone in several builds (gcc,
+clang and `SAN=1`); `test.sh` also turns on `MALLOC_PERTURB_`/`MALLOC_CHECK_` for the
 un-sanitized pass so an uninitialised read or use-after-free in the tests
 themselves surfaces as garbage instead of a quiet zero. That is deliberate: the
 harness decides whether a module's run is green, so a defect *in the harness*
@@ -2927,11 +2849,9 @@ asserts against a rule set. `shield_probe` is the directive
 `test_ref_probe`. The name is the consumer's choice — `PROBER_DIRECTIVE` tells
 the prober what it is.
 
-**Multi-environment.** The suite runs across nginx and Angie, and across plain
-and sanitizer (ASan/UBSan) builds — see the `scenarios` matrix in
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml). A module path that
-behaves differently on Angie, or only faults under a sanitizer, is caught by a
-leg rather than by a user.
+**Multi-environment.** The suite runs on nginx mainline for every pull request, and
+on nginx stable and Angie in CI Deep (see [.github/CI.md](.github/CI.md)). A module
+path that behaves differently on Angie is caught there rather than by a user.
 
 **Where it is used.** `nginx-http-shield-module` and
 `nginx-cache-turbo-module` consume it for automated CI verification.

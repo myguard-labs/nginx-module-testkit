@@ -145,12 +145,12 @@ repos:
       # files being committed -- they surface on `pre-commit run --all-files`.
       # They are real and worth fixing; they are deliberately NOT suppressed
       # here, so touching one of those scripts makes you fix it.
-      # THIS REPO OVERRIDES THE -S warning DEFAULT ABOVE: its CI `shell` job runs
+      # THIS REPO OVERRIDES THE -S warning DEFAULT ABOVE: its CI (ci/tools/lint.sh) runs
       # `shellcheck -x --source-path=ci/prober ...` with NO -S flag, i.e. it gates
       # at the INFO tier too. Gating locally at warning made local-green stop
       # predicting remote-green, and did exactly that on 2026-07-31: an SC2016
-      # (info) on a mutate.sh anchor passed a -S warning hook and failed the
-      # `shell` job on PR #164. Measured before tightening -- the tree is clean
+      # (info) on a mutate.sh anchor passed a -S warning hook and failed in
+      # CI. Measured before tightening -- the tree is clean
       # at CI's exact invocation (rc=0, zero findings), so the info tier costs
       # nothing here and is not the arrival-red the generic comment warns about.
       #

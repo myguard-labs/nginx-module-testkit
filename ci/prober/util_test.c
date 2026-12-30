@@ -238,7 +238,7 @@ main(void)
      * The clock. The conversion is exact and truncating, and the ENDPOINTS are
      * what these rows exist for: every value past INT32_MAX milliseconds
      * overflows a 32-bit long, which is what util.h's header describes and what
-     * the arch-32bit workflow is the only leg able to execute. A test host is
+     * the 32-bit job of CI Deep is the only one able to execute. A test host is
      * never up for 24.9 days mid-run, so the wrap cannot be reached by reading
      * the real clock -- the timespec is handed in instead.
      *

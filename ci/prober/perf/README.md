@@ -37,10 +37,9 @@ scaling exercises `parse_array`, `parse_object`, `parse_string` and
 ci/prober/perf/cachegrind-scale.sh        # TAP; exit 0 iff linear
 ```
 
-Needs `valgrind`. Absent, it emits `1..0 # SKIP`. Runs in the `cachegrind-scale`
-CI job (its own job — Cachegrind must launch the process it measures and cannot
-attach to a live nginx worker, unlike the strace-based `syscall-allowlist`
-scenario).
+Needs `valgrind`. Absent, it emits `1..0 # SKIP`. CI runs it with the self-tests
+(`selftest.yml`) and not as a scenario: Cachegrind must launch the process it measures
+and cannot attach to a live nginx worker, unlike the strace-based `syscall-allowlist`.
 
 ## Proven non-vacuous
 

@@ -79,7 +79,7 @@ esac
 #   - it checks rows it never RUNS. Under MUT_KIND=c the scenario rows' anchors
 #     are never consulted at all, so a scenario row can sit disarmed for as long
 #     as nobody runs the scenario half.
-#   - it answers in the `shell` job instead of at the end of the CI long pole,
+#   - it answers in the lint job instead of at the end of the CI long pole,
 #     which is the difference between a 30-second round trip and a 30-minute one.
 MUT_CHECK="${MUT_CHECK:-0}"
 
@@ -127,7 +127,7 @@ skipped=0
 # C binaries (http_test, rules_test, the prober CLI) -- it never touches
 # t/module's .so. Every scenario suite boots a real server against
 # .build/<flavor>-<version>/objs/ngx_http_test_ref_module.so, staged once by
-# the `scenarios` CI job before this script ever runs, and prober_stale_so_check
+# the CI job before this script ever runs, and prober_stale_so_check
 # (lib.sh) bails the moment that artifact's mtime falls behind a probe source
 # it did not just get rebuilt from -- which after a source-mutating row is
 # always, since the patch above is the row's whole mechanism.
@@ -139,43 +139,39 @@ skipped=0
 # probe-source mutation with a suite that drives a live nginx, which is what
 # makes the gap reachable at all.
 #
-# The only place nginx's own Makefile can rebuild that .so is the full source
-# tree the `scenarios` job builds it in ($SRV_DIR, /tmp/srv by default) --
-# .build/<flavor>-<version>/objs is a partial COPY (objs/ only) with no
-# src/core/nginx.h beside it, so a make invoked there fails on the very first
-# relative dependency. /tmp/srv is not passed through any PROBER_* variable;
-# it is CI's own build location for the flavor under test, so it is named
-# directly here (SRV_DIR, overridable for a non-default layout) rather than
-# threaded through ci.yml, which this script does not own.
+# nginx's own Makefile rebuilds the .so, so this needs the whole source tree and
+# not only objs/. ci/tools/build-server.sh leaves that tree in .build/, where the
+# scenarios look for the module too. SRV_DIR names another tree; the module is then
+# copied to .build/.
 #
-# Silently a no-op when the file mutated is not a probe source, when the
-# suite is not a scenario suite, or when SRV_DIR does not exist (a local
-# MUT_KIND=c run, or a consumer repo with no live nginx tree checked out) --
-# in all of those cases either nothing downstream needs the .so refreshed, or
-# there is nothing here capable of refreshing it, and prober_stale_so_check
-# reports the failure on its own terms rather than this silently masking it.
+# Does nothing when the file is not a probe source or the suite boots no server.
+# Without a tree the row is BROKEN: the scenario would refuse the old module, and
+# that red would count as a caught mutation.
 refresh_ref_module_for_scenario () {
     local file="$1" kind="$2"
-    local srv_dir="${SRV_DIR:-/tmp/srv}"
 
     [ "$kind" = "scenario" ] || return 0
     case "$file" in
         ../../src/ngx_test_probe*.[ch]) ;;
         *) return 0 ;;
     esac
-    [ -d "$srv_dir" ] || return 0
 
-    local flavor version build_dir
+    local flavor version build_dir srv_dir
     flavor="${SRV_FLAVOR:-nginx}"
     version="${SRV_VERSION:-1.29.0}"
     # mutate.sh runs with cwd = ci/prober/ (see the `cd` at the top of this
-    # file), but PROBER_ROOT -- both CI's explicit github.workspace and lib.sh's
+    # file), but PROBER_ROOT -- both what CI sets and lib.sh's
     # own BASH_SOURCE-derived default -- is the REPO ROOT, and that is where
     # prober_resolve builds PROBER_RESOLVED_BUILD from. Staging under
     # ci/prober/.build or ci/.build instead of the repo root's .build would
     # rebuild a copy nothing ever reads, leaving the real staged .so exactly as
     # stale as before.
     build_dir="../../.build/${flavor}-${version}"
+    srv_dir="${SRV_DIR:-$build_dir}"
+    if [ ! -f "$srv_dir/Makefile" ]; then
+        echo "          no source tree in $srv_dir to rebuild the module in"
+        return 1
+    fi
 
     # `file` was just written (mutated, or restored to original) by a plain
     # `cp`/write a moment ago. On a filesystem with 1s mtime resolution -- the
@@ -197,7 +193,7 @@ refresh_ref_module_for_scenario () {
     fi
 
     mkdir -p "$build_dir/objs"
-    if ! cp "$srv_dir/objs/ngx_http_test_ref_module.so" "$build_dir/objs/" \
+    if [ ! "$srv_dir" -ef "$build_dir" ] && ! cp "$srv_dir/objs/ngx_http_test_ref_module.so" "$build_dir/objs/" \
             2>>"$work/ref-module-rebuild.log"; then
         echo "          could not stage the rebuilt reference module:"
         sed -n '1,5p' "$work/ref-module-rebuild.log" | sed 's/^/          /'
@@ -2739,12 +2735,12 @@ mutate "backend: RESP trailing garbage read as incomplete" backend.c \
 # ---- the monotonic clock ----------------------------------------------------
 
 # The clock feeds every fakesrv deadline, and it is int64_t because `long` is
-# 32 bits under -m32 (the arch-32bit leg builds and RUNS these suites), where
+# 32 bits under -m32 (the 32-bit job of ci-deep.yml builds and RUNS these suites), where
 # tv_sec * 1000 wraps NEGATIVE after ~24.9 days of host uptime and the
 # `close_at_ms >= 0` sentinel then reads the deadline as disarmed. That WIDTH
 # cannot be mutated usefully here: on an LP64 build long IS int64_t, so
 # reverting the type changes nothing a plain-arch suite can observe. The
-# endpoint rows in util_test.c are its pin, and arch-32bit.yml is its oracle.
+# endpoint rows in util_test.c are its pin, and that job is its oracle.
 # What follows mutates the VALUE, which is arch-independent.
 mutate "clock: the sub-second part is dropped" util.c \
     'return (int64_t) ts->tv_sec * 1000 + (int64_t) ts->tv_nsec / 1000000;' \

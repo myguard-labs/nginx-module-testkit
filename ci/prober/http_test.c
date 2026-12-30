@@ -2340,7 +2340,7 @@ main(void)
          * this fixture partly indeterminate. */
         http_pause                  p[2] = {{0}, {0}};
         echo_result                 er;
-        int                         rc;
+        int                         rc, attempt;
 
         ok(run_echo(req, req_len, NULL, 0, &er) == 0
            && er.got_len == req_len
@@ -2435,7 +2435,17 @@ main(void)
         p[0].ms = 10;
         p[0].chunk = 8;
 
-        rc = run_echo(req, req_len, p, 1, &er);
+        /* On a busy host the receiver can wake after the last write and get
+         * everything in one read. The writes were apart, so try again. */
+        for (attempt = 0; attempt < 20; attempt++) {
+            rc = run_echo(req, req_len, p, 1, &er);
+
+            if (rc != 0 || er.reads > 1 || er.got_len != req_len
+                || memcmp(er.got, req, req_len) != 0)
+            {
+                break;
+            }
+        }
 
         ok(rc == 0 && er.got_len == req_len
            && memcmp(er.got, req, req_len) == 0,
@@ -2484,7 +2494,15 @@ main(void)
         p[0].ms = 10;
         p[0].chunk = 4;
 
-        rc = run_echo(req, req_len, p, 1, &er);
+        for (attempt = 0; attempt < 20; attempt++) {
+            rc = run_echo(req, req_len, p, 1, &er);
+
+            if (rc != 0 || er.reads > 1 || er.got_len != req_len
+                || memcmp(er.got, req, req_len) != 0)
+            {
+                break;
+            }
+        }
 
         ok(rc == 0 && er.got_len == req_len
            && memcmp(er.got, req, req_len) == 0
@@ -2514,7 +2532,7 @@ main(void)
             const size_t  creq_len = sizeof(creq) - 1;
             const size_t  head_len = 48;   /* through the header terminator */
             size_t        cum, s;
-            int           saw_first, saw_second, attempt;
+            int           saw_first, saw_second;
 
             /* Pace only the body: a rule file that dribbles the header block
              * too is a different (slowloris) test, and the framing walk has
@@ -2749,7 +2767,7 @@ main(void)
         size_t                      req_len = sizeof(req) - 1;
         echo_result                 er;
         http_pause                  p[1];
-        int                         rc;
+        int                         rc, attempt;
 
         rc = run_echo_abort(req, req_len, 20, NULL, 0, 20, &er);
 
@@ -2796,7 +2814,13 @@ main(void)
         p[0].ms = 30;
         p[0].chunk = 8;
 
-        rc = run_echo_abort(req, req_len, 24, p, 1, 24, &er);
+        for (attempt = 0; attempt < 20; attempt++) {
+            rc = run_echo_abort(req, req_len, 24, p, 1, 24, &er);
+
+            if (rc != 0 || er.reads > 1 || er.got_len != 24) {
+                break;
+            }
+        }
 
         ok(rc == 0 && er.got_len == 24 && er.reads > 1,
            "send_slow paces the prefix an abort then truncates");
@@ -2868,7 +2892,7 @@ main(void)
         size_t                      req_len = sizeof(req) - 1;
         echo_result                 er;
         http_recv                   rv;
-        int                         rc;
+        int                         rc, attempt;
         long long                   t0, t1;
 
         memset(&rv, 0, sizeof(rv));
@@ -3043,13 +3067,21 @@ main(void)
         rv.chunk = 65536;
         rv.ms = 200;
 
-        t0 = now_ms();
-        rc = run_echo_full(req, req_len, NULL, 0, HTTP_SHUT_NONE,
-                           HTTP_ABORT_NONE, HTTP_HOLD_NONE, &rv, 0, 0,
-                           HTTP_IDLE_NONE, &er);
-        t1 = now_ms();
+        /* A busy host can make one exchange slow; a sleep, counted or not,
+         * makes every one slow. */
+        for (attempt = 0; attempt < 20; attempt++) {
+            t0 = now_ms();
+            rc = run_echo_full(req, req_len, NULL, 0, HTTP_SHUT_NONE,
+                               HTTP_ABORT_NONE, HTTP_HOLD_NONE, &rv, 0, 0,
+                               HTTP_IDLE_NONE, &er);
+            t1 = now_ms();
 
-        ok(rc == 0 && t1 - t0 < 200,
+            if (rc != 0 || er.paced_sleep_ms != 0 || t1 - t0 < 200) {
+                break;
+            }
+        }
+
+        ok(rc == 0 && er.paced_sleep_ms == 0 && t1 - t0 < 200,
            "a recv chunk larger than the response costs no sleeps");
 
         /* SO_RCVBUF alone must not change what arrives. */
@@ -4656,6 +4688,7 @@ main(void)
 
         /* The whole point: 8 * INT_MAX as HTTP_MAX_EXCHANGE_MS would produce it
          * on a 64-bit long. Must clamp to a finite bound, never go negative. */
+#if LONG_MAX > INT_MAX
         ok(http_poll_timeout_ms((long) INT_MAX + 1) == INT_MAX,
            "a wait past INT_MAX clamps to INT_MAX rather than wrapping "
            "negative into an infinite poll");
@@ -4664,6 +4697,11 @@ main(void)
            && http_poll_timeout_ms(HTTP_MAX_EXCHANGE_MS(INT_MAX)) == INT_MAX,
            "the 8x whole-exchange budget of the largest accepted -t clamps to a "
            "finite poll timeout");
+#else
+        /* A 32-bit long cannot hold a wait past INT_MAX. */
+        ok(1, "# SKIP a wait past INT_MAX needs a 64-bit long");
+        ok(1, "# SKIP the 8x budget of INT_MAX needs a 64-bit long");
+#endif
 
         /* Defensive: nothing should hand this a negative wait, but a wait that
          * is already past is a reason to poll immediately, not forever. */

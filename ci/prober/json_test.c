@@ -20,6 +20,7 @@
 
 #include "json.h"
 
+#include <locale.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -141,6 +142,18 @@ main(void)
         "\"zone\":{\"present\":true,\"name\":\"demo\",\"size\":1048576,"
         "\"slab_pages_free\":248,\"nodes\":2,\"banned\":1,"
         "\"fault\":{\"slab_nth\":-1,\"slab_seen\":0}}}";
+    const char *lc_all = getenv("LC_ALL");
+
+    /* A C program starts in the C locale. The de_DE run of selftests.sh proves
+     * something only when the decimal point really is a comma here. */
+    (void) setlocale(LC_NUMERIC, "");
+    if (lc_all != NULL && strncmp(lc_all, "de_DE", 5) == 0
+        && strcmp(localeconv()->decimal_point, ",") != 0)
+    {
+        fprintf(stderr, "json_test: LC_ALL is %s, but the decimal point is \"%s\"\n",
+                lc_all, localeconv()->decimal_point);
+        return 2;
+    }
 
     printf("1..%d\n", PLANNED);
 
@@ -593,7 +606,7 @@ main(void)
 
         /* the decimal point is a literal '.' regardless of LC_NUMERIC: no float
          * is formatted on the emit path, so a comma-decimal locale cannot reach
-         * it. (The locale-hostility CI leg exercises the process-locale side.) */
+         * it. (The hostile-locale run sets that locale at the top of main().) */
         {
             v = json_parse("{\"n\":1.5}", &err);
             rc = json_canonicalize(v, &out, &out_len);

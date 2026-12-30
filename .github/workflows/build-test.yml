@@ -1,0 +1,89 @@
+name: Build&Test
+
+# Build one server with the reference module, check the probe against its headers and
+# run every scenario on it. CI calls this for nginx mainline, CI Deep for each server.
+
+on:
+  workflow_call:
+    inputs:
+      server:
+        description: "A key of .github/versions.env: NGINX, NGINX_STABLE or ANGIE"
+        type: string
+        default: NGINX
+      mutation:
+        description: Also break the prober in many ways; each time a scenario must fail
+        type: boolean
+        default: false
+
+concurrency:
+  group: build-test-${{ github.workflow }}-${{ github.ref }}-${{ inputs.server }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Build and test (${{ inputs.server }})
+    runs-on: ${{ fromJSON(!github.event.pull_request.head.repo.fork && vars.POOL || '["ubuntu-latest"]') }}
+    timeout-minutes: 150 # 90 of them only with `mutation`
+    env:
+      SERVER: ${{ inputs.server }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Select the server
+        run: ci/tools/build-server.sh env "$SERVER" >> "$GITHUB_ENV"
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get -o DPkg::Lock::Timeout=120 update
+          sudo apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends \
+            build-essential curl libpcre2-dev zlib1g-dev libssl-dev libnghttp2-dev strace faketime
+
+      # The exact key only: a tree with an older module would test the older module.
+      # The tree has absolute paths in its Makefile, and the libraries of its runner.
+      - name: Restore the built server
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.BUILD }}
+          key: server-${{ runner.environment }}-${{ github.workspace }}-${{ env.FLAVOR }}-${{ env.SHA256 }}-${{ hashFiles('t/module/**', 'src/**', 'ci/tools/build-server.sh') }}
+
+      - name: Build the server
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: ci/tools/build-server.sh build "$SERVER"
+
+      # Now and not at the end, because the mutations rebuild the module in this tree.
+      - name: Save the built server
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.BUILD }}
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+      # lib.sh refuses a module that is older than src/, and a checkout makes src/ new.
+      # The key above already says that this module was built from it.
+      - name: Date the restored module
+        if: steps.cache.outputs.cache-hit == 'true'
+        run: touch "$BUILD"/objs/*.so
+
+      - name: The probe compiles, is empty when off, and stays in its budgets
+        run: ci/tools/check-probe.sh "$BUILD" "$FLAVOR"
+
+      - name: Build the prober
+        run: ci/prober/build.sh
+
+      - name: Allow strace to attach (syscall-allowlist)
+        # Not restored: another job on the same kernel may still need it.
+        run: sudo sysctl -w kernel.yama.ptrace_scope=0
+
+      - name: Scenarios
+        timeout-minutes: 25
+        run: ci/tools/scenario-tree.sh "$FLAVOR" "$VERSION"
+
+      - name: Every mutation is caught by a scenario
+        if: inputs.mutation
+        run: ci/tools/scenario-tree.sh "$FLAVOR" "$VERSION" mutation

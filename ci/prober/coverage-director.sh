@@ -8,8 +8,7 @@
 # source lines does it actually execute. This is a REACHABILITY SIGNAL that
 # feeds verify-impact's selector as a SUPPLEMENT to impact.map -- there is no
 # coverage-percent threshold and no merge gate on a number anywhere in this
-# script or its consumer (repo stance: mutation score over coverage%, see
-# CLAUDE.md "coverage-badge-vs-test-integrity").
+# script or its consumer (repo stance: mutation score over coverage%).
 #
 # WHY PER-TEST ISOLATION. Every *_test.c links the whole LIB (build.sh:58), so
 # a single instrumented build run would attribute EVERY line to EVERY test --
@@ -27,8 +26,8 @@ cd "$(dirname "$0")"
 # Coverage instrumentation here is gcc/gcovr-specific: gcovr reads the
 # .gcno/.gcda gcc emits under --coverage. clang's --coverage needs
 # llvm-cov/llvm-profdata (a different, often-absent toolchain), so this
-# director does NOT follow the ambient $CC (CI sets CC=clang for one selftest
-# leg -- see ci.yml). It picks a gcov-compatible compiler explicitly:
+# director does NOT follow the ambient $CC (CI also runs the self-tests with
+# CC=clang). It picks a gcov-compatible compiler explicitly:
 # COVERAGE_CC if set, else gcc, else the ambient CC only if it is itself gcc.
 # If no gcov-compatible compiler AND gcovr are available, the map is optional
 # infra, so skip cleanly (exit 0) rather than fail the build.
@@ -124,13 +123,17 @@ for src in *_test.c; do
         filt_args+=(--filter "$(printf '%s' "$lib_src" | sed 's/[.[\*^$]/\\&/g')")
     done
     # shellcheck disable=SC2086
-    "$GCOVR" --json "$json_out" -r . --object-directory "$tdir" \
-        "${filt_args[@]}" >/dev/null 2>&1 || {
-        echo "coverage-director: WARNING: gcovr produced no data for $test_name" >&2
-        continue
-    }
-
-    [ -s "$json_out" ] || continue
+    if ! "$GCOVR" --json "$json_out" -r . --object-directory "$tdir" \
+        "${filt_args[@]}" >"$tdir/gcovr.log" 2>&1 \
+        || [ ! -s "$json_out" ]; then
+        # Leaving this test out would write a map that looks complete, and
+        # verify-impact would then never select the test. Do not answer a gcovr
+        # error with --gcov-ignore-errors either: it drops the lines silently.
+        echo "coverage-director: gcovr failed for $test_name, no map written:" >&2
+        sed 's/^/  /' "$tdir/gcovr.log" >&2
+        rm -f "$OUT_JSON" # an older map would pass for this one
+        exit 1
+    fi
 
     # Fold gcovr's {"files":[{"file":F,"lines":[{"line_number":N,"count":C}]}]}
     # into "ci/prober/F<TAB>N<TAB>test_name" rows for every line with count > 0.
