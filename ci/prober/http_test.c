@@ -2435,12 +2435,13 @@ main(void)
         p[0].ms = 10;
         p[0].chunk = 8;
 
-        /* On a busy host the receiver can wake after the last write and get
-         * everything in one read. The writes were apart, so try again. */
+        /* On a busy host the receiver can wake late and get several writes in
+         * one read. The writes were apart, so try again. */
         for (attempt = 0; attempt < 20; attempt++) {
             rc = run_echo(req, req_len, p, 1, &er);
 
-            if (rc != 0 || er.reads > 1 || er.got_len != req_len
+            if (rc != 0 || (er.reads > 1 && er.max_read <= 8)
+                || er.got_len != req_len
                 || memcmp(er.got, req, req_len) != 0)
             {
                 break;
