@@ -2440,7 +2440,9 @@ main(void)
         for (attempt = 0; attempt < 20; attempt++) {
             rc = run_echo(req, req_len, p, 1, &er);
 
-            if (rc != 0 || er.reads > 1) {
+            if (rc != 0 || er.reads > 1 || er.got_len != req_len
+                || memcmp(er.got, req, req_len) != 0)
+            {
                 break;
             }
         }
@@ -2495,7 +2497,9 @@ main(void)
         for (attempt = 0; attempt < 20; attempt++) {
             rc = run_echo(req, req_len, p, 1, &er);
 
-            if (rc != 0 || er.reads > 1) {
+            if (rc != 0 || er.reads > 1 || er.got_len != req_len
+                || memcmp(er.got, req, req_len) != 0)
+            {
                 break;
             }
         }
@@ -2813,7 +2817,7 @@ main(void)
         for (attempt = 0; attempt < 20; attempt++) {
             rc = run_echo_abort(req, req_len, 24, p, 1, 24, &er);
 
-            if (rc != 0 || er.reads > 1) {
+            if (rc != 0 || er.reads > 1 || er.got_len != 24) {
                 break;
             }
         }
@@ -2888,7 +2892,7 @@ main(void)
         size_t                      req_len = sizeof(req) - 1;
         echo_result                 er;
         http_recv                   rv;
-        int                         rc;
+        int                         rc, attempt;
         long long                   t0, t1;
 
         memset(&rv, 0, sizeof(rv));
@@ -3063,11 +3067,21 @@ main(void)
         rv.chunk = 65536;
         rv.ms = 200;
 
-        rc = run_echo_full(req, req_len, NULL, 0, HTTP_SHUT_NONE,
-                           HTTP_ABORT_NONE, HTTP_HOLD_NONE, &rv, 0, 0,
-                           HTTP_IDLE_NONE, &er);
+        /* A busy host can make one exchange slow; a sleep, counted or not,
+         * makes every one slow. */
+        for (attempt = 0; attempt < 20; attempt++) {
+            t0 = now_ms();
+            rc = run_echo_full(req, req_len, NULL, 0, HTTP_SHUT_NONE,
+                               HTTP_ABORT_NONE, HTTP_HOLD_NONE, &rv, 0, 0,
+                               HTTP_IDLE_NONE, &er);
+            t1 = now_ms();
 
-        ok(rc == 0 && er.paced_sleep_ms == 0,
+            if (rc != 0 || er.paced_sleep_ms != 0 || t1 - t0 < 200) {
+                break;
+            }
+        }
+
+        ok(rc == 0 && er.paced_sleep_ms == 0 && t1 - t0 < 200,
            "a recv chunk larger than the response costs no sleeps");
 
         /* SO_RCVBUF alone must not change what arrives. */
