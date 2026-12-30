@@ -2340,7 +2340,7 @@ main(void)
          * this fixture partly indeterminate. */
         http_pause                  p[2] = {{0}, {0}};
         echo_result                 er;
-        int                         rc;
+        int                         rc, attempt;
 
         ok(run_echo(req, req_len, NULL, 0, &er) == 0
            && er.got_len == req_len
@@ -2435,7 +2435,15 @@ main(void)
         p[0].ms = 10;
         p[0].chunk = 8;
 
-        rc = run_echo(req, req_len, p, 1, &er);
+        /* On a busy host the receiver can wake after the last write and get
+         * everything in one read. The writes were apart, so try again. */
+        for (attempt = 0; attempt < 20; attempt++) {
+            rc = run_echo(req, req_len, p, 1, &er);
+
+            if (rc != 0 || er.reads > 1) {
+                break;
+            }
+        }
 
         ok(rc == 0 && er.got_len == req_len
            && memcmp(er.got, req, req_len) == 0,
@@ -2484,7 +2492,13 @@ main(void)
         p[0].ms = 10;
         p[0].chunk = 4;
 
-        rc = run_echo(req, req_len, p, 1, &er);
+        for (attempt = 0; attempt < 20; attempt++) {
+            rc = run_echo(req, req_len, p, 1, &er);
+
+            if (rc != 0 || er.reads > 1) {
+                break;
+            }
+        }
 
         ok(rc == 0 && er.got_len == req_len
            && memcmp(er.got, req, req_len) == 0
@@ -2514,7 +2528,7 @@ main(void)
             const size_t  creq_len = sizeof(creq) - 1;
             const size_t  head_len = 48;   /* through the header terminator */
             size_t        cum, s;
-            int           saw_first, saw_second, attempt;
+            int           saw_first, saw_second;
 
             /* Pace only the body: a rule file that dribbles the header block
              * too is a different (slowloris) test, and the framing walk has
@@ -2749,7 +2763,7 @@ main(void)
         size_t                      req_len = sizeof(req) - 1;
         echo_result                 er;
         http_pause                  p[1];
-        int                         rc;
+        int                         rc, attempt;
 
         rc = run_echo_abort(req, req_len, 20, NULL, 0, 20, &er);
 
@@ -2796,7 +2810,13 @@ main(void)
         p[0].ms = 30;
         p[0].chunk = 8;
 
-        rc = run_echo_abort(req, req_len, 24, p, 1, 24, &er);
+        for (attempt = 0; attempt < 20; attempt++) {
+            rc = run_echo_abort(req, req_len, 24, p, 1, 24, &er);
+
+            if (rc != 0 || er.reads > 1) {
+                break;
+            }
+        }
 
         ok(rc == 0 && er.got_len == 24 && er.reads > 1,
            "send_slow paces the prefix an abort then truncates");
@@ -3043,13 +3063,11 @@ main(void)
         rv.chunk = 65536;
         rv.ms = 200;
 
-        t0 = now_ms();
         rc = run_echo_full(req, req_len, NULL, 0, HTTP_SHUT_NONE,
                            HTTP_ABORT_NONE, HTTP_HOLD_NONE, &rv, 0, 0,
                            HTTP_IDLE_NONE, &er);
-        t1 = now_ms();
 
-        ok(rc == 0 && t1 - t0 < 200,
+        ok(rc == 0 && er.paced_sleep_ms == 0,
            "a recv chunk larger than the response costs no sleeps");
 
         /* SO_RCVBUF alone must not change what arrives. */

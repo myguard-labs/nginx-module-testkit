@@ -178,7 +178,8 @@ set -euo pipefail
 cd "$(dirname "$0")"
 CC="${CC:-cc}"
 CFLAGS="${CFLAGS:--O0 -g -std=c11}"
-"$CC" $CFLAGS -o lib_test lib_test.c lib.c
+# CC may hold flags, as in "gcc -m32".
+$CC $CFLAGS -o lib_test lib_test.c lib.c
 EOF
 chmod +x "$REPO/ci/prober/build.sh"
 
