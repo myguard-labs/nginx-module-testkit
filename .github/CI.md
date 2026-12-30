@@ -111,7 +111,7 @@ after it — i.e. that elapsed time is measured on `CLOCK_MONOTONIC` and cannot 
 walked backwards by a stepping wall clock. It runs with
 `FAKETIME_DONT_FAKE_MONOTONIC=1`, because faking the monotonic clock too would
 measure libfaketime rather than the server; see
-[docs/attack-environment.md](docs/attack-environment.md).
+[docs/attack-environment.md](../docs/attack-environment.md).
 
 `zone-exhaustion` went on the same date for a worse reason. Its name promised
 zone exhaustion; its `nginx.conf` set `worker_connections 10`; its rule sent two

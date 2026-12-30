@@ -2130,7 +2130,8 @@ in `ci/prober/lib.sh` is the suspenders. It reads the report of every process
 - a report without an `ERROR SUMMARY`. `-q` hides that line and `kill -9` prevents
   it, so do not add `-q` to `PROBER_VALGRIND`. A scenario that kills a worker on
   purpose says so with `PROBER_ALLOW_LOG`, and is then excused for that process;
-- no report at all, or only one: the master and its workers each write their own;
+- no report at all, or fewer than one for each process: the master and its workers each
+  write their own, and `master_process off` has one;
 - a core dump beside the reports.
 
 `ci/prober/valgrind_scrape_test.sh`

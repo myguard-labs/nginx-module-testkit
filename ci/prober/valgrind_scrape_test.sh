@@ -54,7 +54,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-PLANNED=34
+PLANNED=35
 tests_run=0
 failures=0
 
@@ -445,6 +445,8 @@ report 10 3.24.0 "$none"
 scrape "only the master left a report" 1 "only 1 valgrind report"
 echo 'master_process off;' >"$PROBER_PREFIX/conf/nginx.conf"
 scrape "master_process off has one process and one report" 0 ""
+echo 'daemon off; master_process off;' >"$PROBER_PREFIX/conf/nginx.conf"
+scrape "master_process off behind another directive" 0 ""
 
 prefix daemon-on
 echo 'daemon on;' >"$PROBER_PREFIX/conf/nginx.conf"

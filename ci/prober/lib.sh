@@ -1922,8 +1922,8 @@ prober_scrape_valgrind() {
             echo "# PROBER_VALGRIND is set but there is no valgrind report -- nothing was checked"
         else
             log="$PROBER_PREFIX/conf/nginx.conf"
-            ! grep -qsE '^[[:space:]]*master_process[[:space:]]+off' "$log" || want=1
-            ! grep -qsE '^[[:space:]]*daemon[[:space:]]+on[[:space:]]*;' "$log" || want=$((want + 1))
+            ! grep -qsE '^([^#]*;)?[[:space:]]*master_process[[:space:]]+off' "$log" || want=1
+            ! grep -qsE '^([^#]*;)?[[:space:]]*daemon[[:space:]]+on[[:space:]]*;' "$log" || want=$((want + 1))
             if [ "$reports" -lt "$want" ]; then
                 found=1
                 echo "# only $reports valgrind report(s), want $want or more: one of the master" \

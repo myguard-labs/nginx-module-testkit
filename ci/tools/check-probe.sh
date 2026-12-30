@@ -43,8 +43,8 @@ compile() { # compile SUFFIX [FLAG...]
 }
 compile "" -DNGX_TEST_HARNESS -fstack-usage
 compile -off
-# The renderer uses the hooks of the other unit, so a symbol that is missing or
-# defined twice shows here.
+# The renderer uses the hooks of the other unit. A symbol that is defined twice ends the
+# link; a missing one stays undefined, so look for those below.
 ld -r -o "$out/probe.o" "$out/ngx_test_probe.o" "$out/ngx_test_probe_arm.o"
 
 strings "$out/ngx_test_probe.o" >"$out/strings"
@@ -61,6 +61,11 @@ strings -d "$out/ngx_test_probe.o" "$out/ngx_test_probe_arm.o" | grep -E "$marks
 banned='^(strcpy|sprintf|strcat|gets|system|exit|_exit|abort|assert|__assert_fail)$'
 nm --undefined-only "$out/probe.o" | awk -v re="$banned" '$1 == "U" && $2 ~ re { print $2 }' >"$out/hits"
 [ ! -s "$out/hits" ] || fail "the probe calls: $(tr '\n' ' ' <"$out/hits")"
+
+# The canary and red zone functions are in units of their own.
+nm --undefined-only "$out/probe.o" \
+    | awk '$2 ~ /^ngx_test_/ && $2 !~ /_(canary|redzone)_/ { print $2 }' >"$out/hits"
+[ ! -s "$out/hits" ] || fail "no definition of: $(tr '\n' ' ' <"$out/hits")"
 
 nm --defined-only "$out/probe.o" | awk '$2 ~ /^[A-Z]$/ && $3 !~ /^ngx_test_/ { print $3 }' >"$out/hits"
 [ ! -s "$out/hits" ] || fail "globals without the ngx_test_ prefix: $(tr '\n' ' ' <"$out/hits")"
