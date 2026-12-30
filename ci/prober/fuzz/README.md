@@ -40,12 +40,12 @@ the run. There is no "report and continue" path for a crash — only the process
 living or dying. The driver's one report is a count of files it actually handed
 to the target, and a corpus resolving to zero files exits nonzero rather than
 reporting clean, so an emptied corpus cannot become a silent permanent pass.
-Wired into `ci.yml`'s `fuzz-replay` job.
+CI runs it when a change can affect a parser (`fuzzing.yml`).
 
 **Scheduled path — discovery (`fuzz.sh fuzz [seconds]`).** Needs clang
 (`-fsanitize=fuzzer,address,undefined`). Mutates unbounded on a time budget,
-writing new crashers to `crashes/<t>/`. Off the per-commit path in `fuzz.yml`
-(cron + `workflow_dispatch`), staggered against the other scheduled workflows.
+writing new crashers to `crashes/<t>/`. Only CI Deep runs it:
+`gh workflow run ci-deep.yml -f part=fuzz -f fuzz_seconds=600`.
 
 ## Non-vacuity proof
 
@@ -54,10 +54,9 @@ and run `./fuzz.sh replay`: the `bignum`/`obj` seed drives the over-read, ASan
 aborts, and the script exits 1. Restore the source and it exits 0. This is the
 same mutation ritual every gate in this repo is held to — a fuzzer that reports
 but exits 0 is the canonical vacuous fuzz gate, and neither path admits it: a
-crash kills the standalone driver's process outright, and the scheduled
-discovery run turns any crasher into a nonzero exit via the
-`collect crashers` step in `fuzz.yml` (which greps `crashes/` and `exit 1`s),
-since libFuzzer itself already exits nonzero on a crash under ASan.
+crash kills the standalone driver's process outright, and in a discovery run
+`fuzz.sh` exits 1 when any target exits nonzero, with or without a file in
+`crashes/`. `ci/prober/fuzz_runner_test.sh` holds both to it.
 
 The other way this gate could go vacuous is a corpus that stops feeding the
 target at all — a target whose seeds are deleted or made unreadable still passes

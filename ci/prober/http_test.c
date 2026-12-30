@@ -4656,6 +4656,7 @@ main(void)
 
         /* The whole point: 8 * INT_MAX as HTTP_MAX_EXCHANGE_MS would produce it
          * on a 64-bit long. Must clamp to a finite bound, never go negative. */
+#if LONG_MAX > INT_MAX
         ok(http_poll_timeout_ms((long) INT_MAX + 1) == INT_MAX,
            "a wait past INT_MAX clamps to INT_MAX rather than wrapping "
            "negative into an infinite poll");
@@ -4664,6 +4665,11 @@ main(void)
            && http_poll_timeout_ms(HTTP_MAX_EXCHANGE_MS(INT_MAX)) == INT_MAX,
            "the 8x whole-exchange budget of the largest accepted -t clamps to a "
            "finite poll timeout");
+#else
+        /* A 32-bit long cannot hold a wait past INT_MAX. */
+        ok(1, "# SKIP a wait past INT_MAX needs a 64-bit long");
+        ok(1, "# SKIP the 8x budget of INT_MAX needs a 64-bit long");
+#endif
 
         /* Defensive: nothing should hand this a negative wait, but a wait that
          * is already past is a reason to poll immediately, not forever. */

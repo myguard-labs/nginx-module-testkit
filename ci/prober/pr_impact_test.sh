@@ -271,8 +271,8 @@ EOF
 # regardless of any injected fault, which is not what that phase's
 # non-vacuity pair is supposed to be testing.
 make_pr_impact_copy() {   # $1 = dest path
-    sed -e 's/^\([[:space:]]*\)LIB="json\.c http\.c util\.c rules\.c assert\.c backend\.c"$/\1LIB="lib.c"/' \
-        -e 's/^\([[:space:]]*\)VG_LIB="json\.c http\.c util\.c rules\.c assert\.c backend\.c"$/\1VG_LIB="lib.c"/' \
+    sed -e 's/^\([[:space:]]*\)LIB="[^"]*"$/\1LIB="lib.c"/' \
+        -e 's/^\([[:space:]]*\)VG_LIB="[^"]*"$/\1VG_LIB="lib.c"/' \
         "$PR_IMPACT_SRC" >"$1"
     # `sed` exits 0 even when zero substitutions occur -- if pr-impact's own
     # LIB="..."/VG_LIB="..." literals are ever reworded (new file added,

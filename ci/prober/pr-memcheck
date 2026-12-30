@@ -125,10 +125,12 @@ remaining() {
 # vouches for itself.
 VG_FLAGS=(--error-exitcode=99 --leak-check=full --errors-for-leak-kinds=definite
           --track-origins=yes)
-# The finding pattern the weekly prober_scrape_valgrind uses verbatim: a nonzero
-# ERROR SUMMARY count OR a nonzero definite-leak byte count. Kept identical so
-# the PR lane and the weekly lane agree on what "memcheck found something" means.
+# A nonzero ERROR SUMMARY count OR a nonzero definite-leak byte count, the same
+# meaning of "memcheck found something" as prober_scrape_valgrind.
 VG_FIND_RE='ERROR SUMMARY: [1-9]|definitely lost: [1-9]'
+# A `-q` in VALGRIND_OPTS or ~/.valgrindrc leaves the summary out, and then the
+# pattern above cannot match.
+VG_SUMMARY_RE='ERROR SUMMARY: [0-9]'
 VG_SUPP_ARGS=()
 [ -f "$VALGRIND_SUPP" ] && VG_SUPP_ARGS=(--suppressions="$VALGRIND_SUPP")
 
@@ -250,13 +252,14 @@ DREFUSED="$(sort_uniq "$REFUSED")"
 # making a real finding vanish under memcheck. -O0 + a stable compiler keeps the
 # leak/uninit shape deterministic -- the same reasoning pr-impact phase 3 pins.
 VG_CC="$(command -v gcc || command -v cc || command -v clang)"
-VG_LIB="json.c http.c util.c rules.c assert.c backend.c"
+VG_LIB="json.c http.c h2.c util.c rules.c assert.c backend.c"
 VG_LDFLAGS="${LDFLAGS:-}"
 if command -v pkg-config >/dev/null 2>&1; then
     VG_LDFLAGS="$VG_LDFLAGS $(pkg-config --libs openssl 2>/dev/null || echo '-lssl -lcrypto')"
     VG_LDFLAGS="$VG_LDFLAGS $(pkg-config --libs zlib 2>/dev/null || echo '-lz')"
+    VG_LDFLAGS="$VG_LDFLAGS $(pkg-config --libs libnghttp2 2>/dev/null || echo '-lnghttp2')"
 else
-    VG_LDFLAGS="$VG_LDFLAGS -lssl -lcrypto -lz"
+    VG_LDFLAGS="$VG_LDFLAGS -lssl -lcrypto -lz -lnghttp2"
 fi
 
 # --- TAP --------------------------------------------------------------------
@@ -343,6 +346,8 @@ while IFS= read -r t; do
         # same non-vacuous pairing valgrind_scrape_test.sh proves for the weekly.
         if grep -qE "$VG_FIND_RE" "$log" 2>/dev/null; then
             emit not_ok "$t: memcheck log carries a finding despite exit 0 -- see $log"
+        elif ! grep -q "$VG_SUMMARY_RE" "$log" 2>/dev/null; then
+            emit not_ok "$t: memcheck wrote no ERROR SUMMARY, so its result is unknown -- see $log"
         else
             emit ok "$t: clean under memcheck (--track-origins, exit 0)"
         fi
@@ -407,6 +412,8 @@ while IFS= read -r t; do
         --log-file="$log" "$fbin" "${corpus#fuzz/}" >"$WORK/run_fuzz_$t.log" 2>&1 ); then
         if grep -qE "$VG_FIND_RE" "$log" 2>/dev/null; then
             emit not_ok "fuzz/$t: memcheck log carries a finding despite exit 0 -- see $log"
+        elif ! grep -q "$VG_SUMMARY_RE" "$log" 2>/dev/null; then
+            emit not_ok "fuzz/$t: memcheck wrote no ERROR SUMMARY, so its result is unknown -- see $log"
         else
             emit ok "fuzz/$t: corpus replay clean under memcheck"
         fi

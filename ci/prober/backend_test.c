@@ -1237,7 +1237,7 @@ test_lie_bytes(void)
      * the literal -9223372036854775808 is unrepresentable in a 32-bit long, and
      * the memcached branch parses it with sscanf "%ld", whose behaviour when
      * the converted value does not fit the destination is undefined. The
-     * arch-32bit workflow builds and RUNS this suite under -m32, so a
+     * 32-bit job of CI Deep builds and RUNS this suite under -m32, so a
      * hard-coded LP64 value would put undefined behaviour inside the test for
      * a fix about undefined behaviour.
      */

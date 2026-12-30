@@ -98,8 +98,8 @@ command -v ss >/dev/null 2>&1 || {
 # 1 inside the per-case boot_against blocks (widening the library's own boot
 # timeout would change what layer 1/layer 2 are proven against). The true
 # failure this scale widens for is CPU-scheduling delay before a helper's
-# bind() lands: this repo's workflow runs up to four independent test.sh
-# invocations (selftest x2, hygiene x2) on the same self-hosted runner label,
+# bind() lands: this repo's workflow runs up to five independent test.sh
+# invocations (ci/tools/selftests.sh) at the same time,
 # each spawning its own fakesrv, so sharing the box is the common case, not an
 # edge one.
 #

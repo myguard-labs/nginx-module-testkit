@@ -291,6 +291,10 @@ parse_on(backend_fault *f, char *value, const char *file, int lineno)
 {
     char *colon = strrchr(value, ':');
 
+    /* A second on= on the same line replaces the first. */
+    free(f->cmd);
+    f->cmd = NULL;
+
     if (colon == NULL) {
         /* No occurrence given at all: `on=idle` reads naturally and there is
          * only ever one idle condition per connection, so treat a bare command
@@ -657,8 +661,7 @@ backend_load_fp(FILE *fp, const char *file, backend_script *s)
                 /* Seed values carry the same escapes as everything else, so a
                  * scenario can seed a value with an embedded NUL or CRLF -- the
                  * shapes a cache client is least likely to handle. */
-                unsigned char *decoded = NULL;
-                size_t         len = 0, cap = 0;
+                size_t len = 0, cap = 0;
 
                 /* A bare `""` seeds a ZERO-LENGTH value, which is a legal
                  * memcached entry (`VALUE k 0 0\r\n\r\nEND\r\n`) and a classic
@@ -681,11 +684,12 @@ backend_load_fp(FILE *fp, const char *file, backend_script *s)
                     backend_set_cstr(s, key, (const unsigned char *) "", 0);
 
                 } else {
-                    append_escaped(&decoded, &len, &cap, value, "seed value");
-                    backend_set_cstr(s, key, decoded == NULL
-                                        ? (const unsigned char *) "" : decoded,
+                    append_escaped(&s->decoding, &len, &cap, value, "seed value");
+                    backend_set_cstr(s, key, s->decoding == NULL
+                                        ? (const unsigned char *) "" : s->decoding,
                                 len);
-                    free(decoded);
+                    free(s->decoding);
+                    s->decoding = NULL;
                 }
             }
 
@@ -749,7 +753,9 @@ backend_load(const char *file, backend_script *s)
 void
 backend_load_buf(const char *buf, size_t len, backend_script *s)
 {
-    FILE *fp;
+    FILE     *fp;
+    jmp_buf   env;
+    jmp_buf  *outer;
 
     /* fmemopen's first parameter is void*, not const void*, even in "r" mode
      * where it only reads -- a historical POSIX signature wart. The cast
@@ -765,7 +771,21 @@ backend_load_buf(const char *buf, size_t len, backend_script *s)
         return;
     }
 
+    /* A die() in the parser jumps to the caller past this frame. Take the jump
+     * here first: an unclosed stream per bad input exhausts the memory of a long
+     * fuzz run. */
+    outer = prober_die_jmp;
+    if (outer != NULL) {
+        prober_die_jmp = &env;
+        if (setjmp(env) != 0) {
+            fclose(fp);
+            prober_die_jmp = outer;
+            longjmp(*outer, 1);
+        }
+    }
+
     backend_load_fp(fp, "<buf>", s);
+    prober_die_jmp = outer;
     fclose(fp);
 }
 
@@ -779,6 +799,8 @@ backend_free(backend_script *s)
         free(s->faults[i].cmd);
         free(s->faults[i].raw);
     }
+
+    free(s->decoding);
 
     memset(s, 0, sizeof(*s));
 }

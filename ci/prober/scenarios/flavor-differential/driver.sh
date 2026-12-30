@@ -12,13 +12,12 @@
 # wrote the assertion happened to test against.
 #
 # SHAPE CHOSEN: golden, not two-tree. test-scenarios.sh discovers scenarios by
-# a glob (`./scenarios/*/`, see test-scenarios.sh:24) and the CI `scenarios:`
-# job already runs that glob once per flavor leg (nginx 1.28.0, nginx 1.29.0,
-# angie 1.12.0 -- ci.yml's `scenarios:` matrix). So THIS scenario needs no new
+# a glob (`./scenarios/*/`, see test-scenarios.sh:24) and CI Deep
+# already runs that glob once per server of .github/versions.env. So THIS scenario needs no new
 # CI job and no new flavor axis: it runs under whatever leg it lands on,
 # normalizes that leg's probe JSON, and diffs the result against a CHECKED-IN
 # golden both flavors must match. A leg whose invariant fields disagree with
-# the golden reds; ci.yml is untouched.
+# the golden reds; the workflows are untouched.
 #
 # THE MASKING LIST IS THE WHOLE DESIGN. A field belongs in NORMALIZE (masked to
 # a fixed token before the diff) when it is legitimately allowed to differ
@@ -156,11 +155,11 @@ if [ ! -f "$GOLDEN" ]; then
     exit 1
 fi
 
-if diff -u "$GOLDEN" <(printf '%s\n' "$NORMALIZED") >/tmp/flavor-differential.diff 2>&1; then
+if DIFF="$(diff -u "$GOLDEN" <(printf '%s\n' "$NORMALIZED") 2>&1)"; then
     echo "ok 2 - normalized probe document matches the golden"
 else
     echo "not ok 2 - normalized probe document diverges from the golden"
-    sed 's/^/# /' /tmp/flavor-differential.diff
+    echo "# ${DIFF//$'\n'/$'\n'# }"
     FAILED=$((FAILED + 1))
 fi
 

@@ -76,7 +76,7 @@ long xstrtol(const char *s, const char *what);
  *
  * The width is the whole point and is why this is int64_t rather than long.
  * `long` is 32 bits on every ILP32 target, and this repo supports one: the
- * arch-32bit workflow builds AND RUNS these suites under -m32. There,
+ * 32-bit job of CI Deep builds AND RUNS these suites under -m32. There,
  * tv_sec * 1000 overflows after ~24.9 days of host uptime -- signed overflow,
  * so undefined behaviour, and in practice a NEGATIVE millisecond count. Every
  * consumer of this clock is a deadline: fakesrv's close_after arms

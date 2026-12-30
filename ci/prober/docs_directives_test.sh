@@ -409,7 +409,7 @@ fi
 # A bracket range spelled with a letter range is a range over COLLATION order,
 # not over ASCII. Under LC_ALL=tr_TR.UTF-8 it stops covering the letters this
 # file needs, so a sweep anchored on one reports every directive as missing.
-# The locale-hostility CI job caught exactly that in the sibling schema test.
+# The hostile-locale run caught exactly that in the sibling schema test.
 #
 # Only grep/sed lines are examined, and this check's own line is excluded: a
 # guard whose pattern matches itself can never pass.

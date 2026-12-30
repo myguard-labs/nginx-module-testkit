@@ -37,7 +37,7 @@ cd "$(dirname "$0")"
 COVERAGE_DIRECTOR="$PWD/coverage-director.sh"
 VERIFY_IMPACT_SRC="$PWD/verify-impact"
 
-PLANNED=6
+PLANNED=7
 tests_run=0
 failures=0
 
@@ -156,6 +156,14 @@ cp "$DIR3/coverage-map.json" "$WORK/run1.json"
 ( cd "$DIR3" && ./coverage-director.sh >/dev/null 2>&1 )
 ok "$(cmp -s "$WORK/run1.json" "$DIR3/coverage-map.json" && echo 0 || echo 1)" \
     "same tests + same source produce byte-identical coverage-map.json"
+
+# ---- a gcovr that fails must not leave a map that looks complete ----------
+printf '#!/bin/sh\necho no_working_dir_found >&2\nexit 64\n' >"$WORK/gcovr"
+chmod +x "$WORK/gcovr"
+rc=0
+( cd "$DIR3" && GCOVR="$WORK/gcovr" ./coverage-director.sh >/dev/null 2>&1 ) || rc=$?
+ok "$([ "$rc" -ne 0 ] && [ ! -e "$DIR3/coverage-map.json" ] && echo 0 || echo 1)" \
+    "a failing gcovr fails the run and leaves no map (rc=$rc)"
 
 # ---- verify-impact selector: reads coverage-map.json, doesn't hardcode -----
 #

@@ -19,7 +19,7 @@
  * Exit status: 0 iff every input was processed without the process dying. A
  * sanitizer abort (ASan/UBSan halt_on_error) or a real crash terminates with a
  * nonzero status of the runtime's choosing -- which is the whole point, and is
- * what the ci.yml corpus-replay step asserts. A target that "reports but exits
+ * what `fuzz.sh replay` asserts. A target that "reports but exits
  * 0" is the vacuous fuzz gate this driver is built to make impossible: there is
  * no reporting path here, only the process living or dying.
  */
@@ -111,15 +111,15 @@ run_path(const char *path, long *nfiles)
     /* lstat, not stat: a symlink in the corpus (a -> ., or a -> /) would
      * otherwise be followed and, if it points at a directory, recurse forever.
      * A corpus is checked-in test data, so a symlink there is never a real
-     * input -- skip it rather than chase it. */
+     * input. It is an error: skipped, it would look replayed. */
     if (lstat(path, &st) != 0) {
         fprintf(stderr, "fuzz-replay: cannot lstat %s\n", path);
         return -1;
     }
 
     if (S_ISLNK(st.st_mode)) {
-        fprintf(stderr, "fuzz-replay: skipping symlink %s\n", path);
-        return 0;
+        fprintf(stderr, "fuzz-replay: %s is a symlink, not replayed\n", path);
+        return -1;
     }
 
     if (S_ISDIR(st.st_mode)) {

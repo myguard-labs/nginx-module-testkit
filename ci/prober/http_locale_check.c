@@ -3,8 +3,8 @@
  * SPDX-License-Identifier: BSD-2-Clause
  *
  * http_locale_check.c -- dedicated Turkish-i regression case for
- * http_has_header(), run standalone under LC_ALL=tr_TR.UTF-8 by the
- * locale-hostility CI job.
+ * http_has_header(), run standalone under LC_ALL=tr_TR.UTF-8 by
+ * ci/tools/selftests.sh.
  *
  * CONFIRMED, not refuted: glibc's tr_TR.UTF-8 LC_CTYPE table makes 'I' and
  * 'i' FIXED POINTS of tolower()/toupper() -- tolower('I') == 'I' (not 'i'),

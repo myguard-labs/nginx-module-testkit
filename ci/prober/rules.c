@@ -38,6 +38,18 @@
 #define PX(field)  (*(blk != NULL ? &blk->field : &tc->field))
 
 
+/* The last one counts. xstrdup() can leave through the recovery of the fuzz
+ * target, so the old string is freed only when there is a new one. */
+static void
+replace_string(char **field, const char *value)
+{
+    char *copy = xstrdup(value);
+
+    free(*field);
+    *field = copy;
+}
+
+
 void
 case_free(test_case *tc)
 {
@@ -2221,10 +2233,10 @@ load_rules_fp(FILE *fp, const char *file, test_case *cases, size_t max)
             parse_repeat(tc, blk, arg, &cap, file, lineno);
 
         } else if (strcmp(directive, "from") == 0) {
-            cases[n - 1].source = xstrdup(trim(arg));
+            replace_string(&cases[n - 1].source, trim(arg));
 
         } else if (strcmp(directive, "fault") == 0) {
-            cases[n - 1].fault = xstrdup(trim(arg));
+            replace_string(&cases[n - 1].fault, trim(arg));
 
         } else if (strcmp(directive, "probe") == 0) {
             parse_assert(cases[n - 1].probes, &cases[n - 1].n_probes,
@@ -2758,8 +2770,10 @@ load_rules(const char *file, test_case *cases, size_t max)
 size_t
 load_rules_buf(const char *buf, size_t len, test_case *cases, size_t max)
 {
-    FILE    *fp;
-    size_t   n;
+    FILE     *fp;
+    size_t    n;
+    jmp_buf   env;
+    jmp_buf  *outer;
 
     /* fmemopen's first parameter is void*, not const void*, even in "r" mode
      * where it only reads -- a historical POSIX signature wart. The cast
@@ -2775,7 +2789,21 @@ load_rules_buf(const char *buf, size_t len, test_case *cases, size_t max)
         return 0;
     }
 
+    /* A die() in the parser jumps to the caller past this frame. Take the jump
+     * here first: an unclosed stream per bad input exhausts the memory of a long
+     * fuzz run. */
+    outer = prober_die_jmp;
+    if (outer != NULL) {
+        prober_die_jmp = &env;
+        if (setjmp(env) != 0) {
+            fclose(fp);
+            prober_die_jmp = outer;
+            longjmp(*outer, 1);
+        }
+    }
+
     n = load_rules_fp(fp, "<buf>", cases, max);
+    prober_die_jmp = outer;
     fclose(fp);
     return n;
 }

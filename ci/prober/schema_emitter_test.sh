@@ -221,7 +221,7 @@ fi
 # not over ASCII. Under LC_ALL=tr_TR.UTF-8 it stops covering the letters this
 # file needs, and matching "<range>*total" fails against a line that plainly
 # contains connections.total -- so the reverse sweep above reported every
-# member as undeclared. The locale-hostility CI job caught exactly that. POSIX
+# member as undeclared. The hostile-locale run caught exactly that. POSIX
 # classes are defined per-locale and do not have the problem.
 #
 # Only grep/sed lines are examined, and this check's own line is excluded:

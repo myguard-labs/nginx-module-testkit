@@ -1661,6 +1661,11 @@ prober_boot() {
 # the coverage job downstream then reads a partial profile. Waiting also means
 # the error-log scrape reads a file nobody is still appending to.
 prober_stop() {
+    # On TERM the master gives its workers about 1.5 s and then sends SIGKILL.
+    # Under valgrind an exit takes longer than that, and a killed worker leaves no
+    # report. QUIT has no such deadline; TERM stays as the fallback.
+    [ -z "${PROBER_VALGRIND:-}" ] || prober_quit_gracefully
+
     # A daemon-off master is our child: kill $! and `wait` reaps it.
     if [ "${PROBER_DAEMON_MODE:-off}" != "on" ]; then
         kill "$PROBER_SERVER_PID" 2>/dev/null || true
@@ -1704,6 +1709,31 @@ prober_stop() {
     for _pid in $_targets; do
         kill -9 "$_pid" 2>/dev/null || true
     done
+}
+
+# prober_quit_gracefully
+#
+# Send QUIT to every master prober_stop would stop, and wait at most 30 s for them
+# to go. Always returns 0: prober_stop then deals with whatever is left.
+prober_quit_gracefully() {
+    local _i _pid _alive _pids="${PROBER_SERVER_PID:-}"
+
+    if [ "${PROBER_DAEMON_MODE:-off}" = "on" ]; then
+        _pids="$_pids $(cat "$PROBER_PREFIX/nginx.pid" \
+            "$PROBER_PREFIX/nginx.pid.oldbin" 2>/dev/null || true)"
+    fi
+    for _pid in $_pids; do
+        kill -QUIT "$_pid" 2>/dev/null || true
+    done
+    for _i in $(seq 1 300); do
+        _alive=""
+        for _pid in $_pids; do
+            ! kill -0 "$_pid" 2>/dev/null || _alive=1
+        done
+        [ -n "$_alive" ] || return 0
+        sleep 0.1
+    done
+    return 0
 }
 
 # prober_fail_status
@@ -1804,75 +1834,78 @@ prober_scrape_log() {
 
 # prober_scrape_valgrind
 #
-# Returns 1 if any $PROBER_PREFIX/logs/valgrind.* log holds a finding.
+# Returns 1 unless every process that ran under valgrind left a clean report in
+# $PROBER_PREFIX/logs/valgrind.<pid>.
 #
-# Belt-and-suspenders with PROBER_VALGRIND's own --error-exitcode: memcheck
-# exits 0 by DEFAULT even when it reported errors -- --error-exitcode changes
-# that, but only for the process valgrind directly launched. This scrape is
-# the belt: it greps the logs regardless of what the exit code did, which is
-# what makes the self-test in valgrind_scrape_test.sh able to prove the gate
-# is not vacuous (a run trusting only the exit code would stay green on a
-# build that forgot the flag, or on any log written by a process valgrind
-# attached to without launching).
+# --error-exitcode reaches only the process valgrind launched, the master. An
+# error in a worker shows in that worker's own report and nowhere else, so each
+# report is judged by itself: a clean one never excuses another.
 #
-# A no-op, returning 0, when no valgrind log exists at all -- the normal case,
-# with PROBER_VALGRIND unset. Mirrors prober_scrape_log's shape: `# `-prefixed
-# TAP diagnostics, non-zero on a finding, called unconditionally by every
-# caller so a scenario run under valgrind is gated the same way whether it
-# went through the driver.sh path or the rules path -- the server-side logs
-# are what matter regardless of which one drove the requests.
+# A no-op, returning 0, when PROBER_VALGRIND is unset and no report exists (the
+# normal case). With PROBER_VALGRIND set these are failures too:
+#   - no report at all: valgrind did not run;
+#   - only the master's: the workers were not checked. The launcher of a
+#     "daemon on;" server leaves a report too, so there one more is needed;
+#   - a report without an ERROR SUMMARY: the process was killed before it could
+#     write one, or `-q` hides it. Its errors are unknown, which is not "none".
+#     prober_valgrind_cut_expected names the two cases a scenario causes itself.
 #
-# STILL-OPEN DESCRIPTORS ARE NOT A FINDING, and this is what makes the gate
-# usable on nginx at all. --track-fds=all reports every descriptor open at
-# exit, and a healthy nginx worker always exits holding several: error.log,
-# access.log, the stderr dup, the listening socket, and the AF_UNIX
-# master/worker channel. On a valgrind that counts those contexts toward
-# ERROR SUMMARY (measured on 3.24.0: nine such contexts, `definitely lost: 0`,
-# every context an "Open ..." heading), the bare `ERROR SUMMARY: [1-9]` grep
-# below can never be satisfied by ANY module, however clean -- the gate reds
-# unconditionally and stops being a signal.
-#
-# valgrind-scenarios.sh's own comment already anticipates the version split
-# ("some fleet valgrinds report it purely informationally and exit 0") and
-# names the LOG LINE as the portable guarantee. So the fix keeps the flag and
-# its diagnostics, and discounts only the open-fd contexts from the COUNT:
-# subtract the "Open (file descriptor|AF_*)" headings from ERROR SUMMARY's
-# figure and gate on what is left. A genuine fd leak still appears in the log
-# under its open() call site for a weekly triage to read -- the guarantee
-# valgrind_scrape_test.sh pins -- it just no longer makes every run red.
-#
-# `definitely lost: [1-9]` is untouched: a real leak still trips the gate on
-# its own, independently of any error count.
+# STILL-OPEN DESCRIPTORS ARE NOT A FINDING. With --track-fds=all a healthy nginx
+# worker always reports several (logs, listener, channel). Valgrind 3.23 and later
+# count them in ERROR SUMMARY, so there the "Open ..." headings are subtracted.
+# Older versions only list them; subtracting there would hide as many real errors
+# as there are open descriptors.
 prober_scrape_valgrind() {
-    local log found="" total fdctx real
-
-    compgen -G "$PROBER_PREFIX/logs/valgrind.*" >/dev/null 2>&1 || return 0
+    local log pid version total fdctx real reports=0 want=2 found=0
+    local elog="$PROBER_PREFIX/logs/error.log" parent
 
     for log in "$PROBER_PREFIX"/logs/valgrind.*; do
         [ -f "$log" ] || continue
 
-        if grep -qE 'definitely lost: [1-9]' "$log" 2>/dev/null; then
+        # valgrind names a core dump after the report. Binary: never print it.
+        case "${log##*/}" in
+            *.core.*)
+                found=1
+                echo "# a process crashed under valgrind: $(basename "$log")"
+                continue ;;
+        esac
+
+        reports=$((reports + 1))
+        pid="${log##*/valgrind.}"
+
+        if grep -qaE 'definitely lost: [1-9]' "$log"; then
             found=1
             echo "# valgrind reported a definite leak in $(basename "$log"):"
             sed 's/^/# /' "$log"
             continue
         fi
 
-        # ERROR SUMMARY's own count, minus the still-open-descriptor contexts.
-        # Both greps are bounded to this one log. A log with no ERROR SUMMARY
-        # line at all yields an empty total, which the arithmetic treats as 0.
-        total="$(sed -n 's/.*ERROR SUMMARY: \([0-9][0-9]*\) errors.*/\1/p' \
-            "$log" 2>/dev/null | tail -1)"
-        [ -n "$total" ] || total=0
-        # [[:upper:]], NOT [A-Z]: a bracket RANGE is collation-ordered, and
-        # under LC_ALL=tr_TR.UTF-8 (the locale-hostility leg runs exactly that)
-        # Turkish's dotless i reorders the alphabet so ASCII `I` falls outside
-        # A-Z -- "AF_INET" then does not match and the context is counted as a
-        # real error. Measured on GNU grep 3.11: 3 matches under C, 2 under
-        # tr_TR.UTF-8. The named class is locale-independent.
-        fdctx="$(grep -cE '^==[0-9]+== Open (file descriptor|AF_[[:upper:]]+ socket)' \
-            "$log" 2>/dev/null || true)"
-        [ -n "$fdctx" ] || fdctx=0
+        # The largest one: -v prints the summary more than once.
+        total="$(sed -n 's/.*ERROR SUMMARY: \([0-9][0-9,]*\) errors.*/\1/p' "$log" \
+            | tr -d , | sort -n | tail -1)"
+        if [ -z "$total" ]; then
+            if prober_valgrind_cut_expected "$pid"; then
+                echo "# valgrind: no summary from pid $pid, which this scenario" \
+                     "killed or replaced itself"
+                continue
+            fi
+            found=1
+            echo "# valgrind report without an ERROR SUMMARY in $(basename "$log")" \
+                 "-- the process was killed, or -q hides the result:"
+            sed 's/^/# /' "$log"
+            continue
+        fi
+
+        # [[:upper:]], NOT [A-Z]: under LC_ALL=tr_TR.UTF-8 the range leaves out
+        # the I of "AF_INET" and the context counts as a real error.
+        fdctx=0
+        version="$(sed -n 's/.*Using Valgrind-\([0-9]*\)\.\([0-9]*\).*/\1 \2/p' \
+            "$log" | head -1)"
+        if [ -n "$version" ] \
+            && [ $(( ${version% *} * 1000 + ${version#* } )) -ge 3023 ]; then
+            fdctx="$(grep -caE '^==[0-9]+== Open (file descriptor|AF_[[:upper:]]+ socket)' \
+                "$log" || true)"
+        fi
 
         real=$(( total - fdctx ))
         [ "$real" -gt 0 ] || continue
@@ -1883,8 +1916,50 @@ prober_scrape_valgrind() {
         sed 's/^/# /' "$log"
     done
 
-    [ -n "$found" ] && return 1
-    return 0
+    if [ -n "${PROBER_VALGRIND:-}" ]; then
+        if [ "$reports" -eq 0 ]; then
+            found=1
+            echo "# PROBER_VALGRIND is set but there is no valgrind report -- nothing was checked"
+        else
+            log="$PROBER_PREFIX/conf/nginx.conf"
+            ! grep -qsE '^[[:space:]]*master_process[[:space:]]+off' "$log" || want=1
+            ! grep -qsE '^[[:space:]]*daemon[[:space:]]+on[[:space:]]*;' "$log" || want=$((want + 1))
+            if [ "$reports" -lt "$want" ]; then
+                found=1
+                echo "# only $reports valgrind report(s), want $want or more: one of the master" \
+                     "and one of each worker"
+            fi
+        fi
+        # The count cannot see one worker of several. The error log names each, at
+        # "notice" or lower. The new binary of a USR2 upgrade runs without
+        # valgrind, and so do its workers.
+        while read -r parent pid; do
+            [ -f "$PROBER_PREFIX/logs/valgrind.$parent" ] || continue
+            [ ! -f "$PROBER_PREFIX/logs/valgrind.$pid" ] || continue
+            found=1
+            echo "# worker process $pid left no valgrind report"
+        done < <(sed -nE 's/.*\[notice\] ([0-9]+)#.*: start worker process ([0-9]+)$/\1 \2/p' "$elog" 2>/dev/null)
+    fi
+
+    return "$found"
+}
+
+# prober_valgrind_cut_expected PID
+#
+# True when the error log explains why PID could not finish its valgrind report:
+#   - a worker killed with SIGKILL, and the scenario declares that very log line
+#     expected in PROBER_ALLOW_LOG (as it must for prober_scrape_log);
+#   - the master's child that became the new binary on USR2. valgrind does not
+#     follow an exec, so the new generation runs without it.
+prober_valgrind_cut_expected() {
+    local pid="$1" elog="$PROBER_PREFIX/logs/error.log" line
+
+    line="$(grep -asE "worker process $pid exited on signal 9( |\$)" "$elog" || true)"
+    if [ -n "$line" ] && [ -n "${PROBER_ALLOW_LOG:-}" ] \
+        && grep -qE "$PROBER_ALLOW_LOG" <<<"$line"; then
+        return 0
+    fi
+    grep -qasE "start new binary process $pid\$" "$elog"
 }
 
 # prober_backend_start SCRIPT
